@@ -1,6 +1,6 @@
 schema_version: 1
-campaign_config: ..\campaign.yaml
-task_config: ..\configured\S011-306.yaml
+campaign_config: ../campaign.yaml
+task_config: ../configured/S011-306.yaml
 job_id: exploratory-v1.strictness.main.set02-task06.r01.original.high
 study: strictness
 cohort: main
