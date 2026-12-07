@@ -17,6 +17,44 @@ NONE_PROJECT_TYPE = "none"
 
 
 @dataclass(frozen=True)
+class VerificationDiscovery:
+    root: str = "."
+    projects: tuple[str, ...] = ()
+    test_projects: tuple[str, ...] = ()
+    framework: str | None = None
+    configuration: str | None = None
+
+    @classmethod
+    def from_config(cls, config: Any) -> "VerificationDiscovery":
+        if config is None:
+            return cls()
+        if isinstance(config, Mapping):
+            unknown = set(config) - {"root", "projects", "test_projects", "framework", "configuration"}
+            if unknown:
+                raise ValueError(f"Unknown verification discovery options: {sorted(unknown)}")
+        get = config.get if isinstance(config, Mapping) else lambda key: getattr(config, key, None)
+        paths = {}
+        for key in ("projects", "test_projects"):
+            value = get(key) or ()
+            if not isinstance(value, (list, tuple)) or not all(
+                isinstance(item, str) and item.strip() for item in value
+            ):
+                raise ValueError(f"discovery.{key} must contain project paths.")
+            paths[key] = tuple(value)
+        options = {}
+        for key in ("root", "framework", "configuration"):
+            value = get(key)
+            if value is not None and (not isinstance(value, str) or not value.strip()):
+                raise ValueError(f"discovery.{key} must be a nonempty string.")
+            options[key] = value
+        return cls(
+            root=options["root"] or ".", projects=paths["projects"],
+            test_projects=paths["test_projects"], framework=options["framework"],
+            configuration=options["configuration"],
+        )
+
+
+@dataclass(frozen=True)
 class VerificationContext:
     """Inputs available when choosing verification commands."""
 
@@ -25,6 +63,7 @@ class VerificationContext:
     coverage_xml_path: Path
     changed_files: tuple[str, ...] = ()
     language: str | None = None
+    discovery: VerificationDiscovery = field(default_factory=VerificationDiscovery)
 
 
 @dataclass(frozen=True)
@@ -35,6 +74,9 @@ class VerificationCommands:
     build_command: list[str] | None = None
     test_command: list[str] | None = None
     pre_build_commands: list[list[str]] = field(default_factory=list)
+    test_commands: list[list[str]] = field(default_factory=list)
+    working_directory: str | None = None
+    evidence: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -42,6 +84,9 @@ class VerificationCommands:
             "build_command": self.build_command,
             "test_command": self.test_command,
             "pre_build_commands": self.pre_build_commands,
+            "test_commands": self.test_commands,
+            "working_directory": self.working_directory,
+            "evidence": self.evidence,
         }
 
 
@@ -85,6 +130,7 @@ class VerificationStrategyConfig:
     language_overrides: Mapping[str, VerificationCommandOverride] = field(
         default_factory=dict
     )
+    discovery: VerificationDiscovery = field(default_factory=VerificationDiscovery)
 
     @classmethod
     def from_config(cls, config: Any) -> "VerificationStrategyConfig":
@@ -98,9 +144,11 @@ class VerificationStrategyConfig:
         if isinstance(config, Mapping):
             project_type = config.get("project_type", AUTO_PROJECT_TYPE)
             raw_overrides = config.get("language_overrides") or {}
+            discovery = config.get("discovery")
         else:
             project_type = getattr(config, "project_type", AUTO_PROJECT_TYPE)
             raw_overrides = getattr(config, "language_overrides", None) or {}
+            discovery = getattr(config, "discovery", None)
 
         overrides: dict[str, VerificationCommandOverride] = {}
         for language, raw in dict(raw_overrides).items():
@@ -125,6 +173,7 @@ class VerificationStrategyConfig:
         return cls(
             project_type=str(project_type or AUTO_PROJECT_TYPE).lower(),
             language_overrides=overrides,
+            discovery=VerificationDiscovery.from_config(discovery),
         )
 
 

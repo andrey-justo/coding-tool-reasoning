@@ -211,13 +211,44 @@ def test_swe_config_load_uses_missing_file_defaults_but_rejects_invalid_files(tm
         SweMcpConfig.load(str(tmp_path))
 
 
+def test_swe_config_rejects_runtime_file_as_repo_root(tmp_path, monkeypatch):
+    monkeypatch.delenv("SWE_MCP_CONFIG_PATH", raising=False)
+    runtime_path = tmp_path / "runtime.yaml"
+    runtime_path.write_text("verification:\n  project_type: dotnet\n", encoding="utf-8")
+
+    with pytest.raises(NotADirectoryError, match="config_path"):
+        SweMcpConfig.load(str(runtime_path))
 
 
+def test_swe_config_explicit_file_overrides_environment_and_repository(tmp_path, monkeypatch):
+    (tmp_path / "swe_mcp_config.yaml").write_text(
+        "verification:\n  project_type: none\n", encoding="utf-8"
+    )
+    environment_path = tmp_path / "environment.yaml"
+    environment_path.write_text("verification:\n  project_type: python\n", encoding="utf-8")
+    monkeypatch.setenv("SWE_MCP_CONFIG_PATH", str(environment_path))
+    runtime_path = tmp_path / "runtime.yaml"
+    runtime_path.write_text(
+        "verification:\n  project_type: dotnet\n  build_recovery_policy: known\n",
+        encoding="utf-8",
+    )
+
+    config = SweMcpConfig.load(str(tmp_path), config_path=str(runtime_path))
+
+    assert config.verification.project_type == "dotnet"
+    assert config.verification.build_recovery_policy == "known"
+    assert SweMcpConfig.load(str(tmp_path)).verification.project_type == "python"
 
 
+@pytest.mark.parametrize("filename", ["missing.yaml", ""])
+def test_swe_config_explicit_missing_file_never_falls_back(tmp_path, monkeypatch, filename):
+    local_path = tmp_path / "swe_mcp_config.yaml"
+    local_path.write_text("verification:\n  project_type: python\n", encoding="utf-8")
+    monkeypatch.setenv("SWE_MCP_CONFIG_PATH", str(local_path))
+    explicit_path = str(tmp_path / filename) if filename else ""
 
-
-
+    with pytest.raises(FileNotFoundError, match="Explicit SWE configuration"):
+        SweMcpConfig.load(str(tmp_path), config_path=explicit_path)
 
 
 def test_swe_models_reexports_and_server_context_fields():

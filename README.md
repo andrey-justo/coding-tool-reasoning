@@ -131,9 +131,51 @@ requirements to existing symbols or explicitly owned new declarations, including
 baseline ranges, dependencies and validation checks. Both planning results are
 reused across generation files/chunks. Citation checks establish provenance, not
 proof that a model's interpretation is correct; compilation and tests still matter.
-An invalid implementation plan gets at most one corrective request with its
-validation error; a second invalid response blocks generation. NFR discovery is
-not rerun, and this correction never relaxes ownership or evidence checks.
+An implementation plan gets at most one autonomous corrective request. After
+validation/review feedback, the planner retrieves additional relevant excerpts
+from the supplied pinned source pool within the same 24,000-character budget.
+NFR discovery is not rerun. `planning.semantic_review_policy` defaults to
+`advisory`: a remaining negative semantic review is recorded and passed to
+generation as a warning, not an approval requirement. Set it to `strict` to
+retain the earlier blocking review behavior. Invalid structured output, unknown
+targets, invalid ranges, missing requirements and invalid dependencies still
+block after the correction; build/test failures still reject the final result.
+
+Verification preserves source encoding/BOM and CRLF/LF conventions, validates
+baseline source before planning/generation, and checks generated text before
+writing it. Confirmed coverage-threshold-only failures are recorded as warnings,
+with their nonzero exit code and measured coverage retained; genuine test
+failures remain failures. Quality verdicts and failed verification do not suppress
+independent final metrics. A failed structural instrument is reported as
+unavailable, never as zero violations.
+
+Java Maven projects (`pom.xml`) use a Java verification strategy that runs
+`test-compile` followed by `test`, checks Surefire XML counts, rejects empty
+test runs, and archives original XML with SHA-256 hashes before combining it
+for the verification gate. Configure local `JAVA_HOME`/`MAVEN_HOME`, or use
+`verification.language_overrides.java` to pass explicit `--java-home` and
+`--maven-home` arguments to `src/service/code_sanitization/maven_verification.py`.
+Its test phase accepts `--test-java-home` to run Surefire on a newer JDK without
+changing the build JDK; arguments after `--` are passed to Maven. Only standard
+`target/surefire-reports/TEST-*.xml` reports are collected. Gradle and Maven
+wrapper-only installations require separate qualification. Java verification
+support does not qualify Java structural metrics or M-1.
+
+`verification.build_recovery_policy` supports `disabled`, `known`, and
+`bounded_llm` (default). Infrastructure failures can try verified repository
+build/SDK wrappers, then at most two model investigation decisions with bounded
+document reads and allowlisted command IDs. Original compiler errors do not
+trigger environment recovery, and neither warning suppression nor arbitrary
+model-provided shell commands are permitted. See the
+[reliability and isolated-environment protocol](docs/experiments/controlled-experiment-protocol.md#post-diagnostic-reliability-improvements)
+for limits, VM-only provisioning, and additional repository candidates.
+
+Runtime configuration uses `SweMcpConfig.load(repo_root, config_path=runtime_file)`
+for an explicit file. The keyword takes precedence over `SWE_MCP_CONFIG_PATH`,
+which takes precedence over the repository's `swe_mcp_config.yaml`. Never pass a
+YAML filename as `repo_root`: that raises an error instead of using defaults.
+Missing explicit files and invalid configuration propagate as errors, including
+through verification. Only an absent repository-local configuration uses defaults.
 
 Discussion collection paginates up to `--max-issue-comments` (default 200), then
 selects bounded relevant evidence, including useful later comments. Attribution,

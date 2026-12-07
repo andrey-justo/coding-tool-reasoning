@@ -58,6 +58,8 @@ from src.service.localizer.strategies.regex_content import RegexContentMatchingS
 from src.service.localizer.strategies.tfidf_content import TfIdfContentStrategy
 from src.service.localizer.utils import extract_focus_symbols
 
+from src.service.verification_outcomes import coverage_only_failure
+
 logger = logging.getLogger(__name__)
 
 
@@ -640,7 +642,7 @@ def _run_pre_judgement_verification_gate(
             for relative_path, content in generated_code_by_file.items():
                 file_path = worktree_path / relative_path
                 file_path.parent.mkdir(parents=True, exist_ok=True)
-                file_path.write_text(content, encoding="utf-8")
+                write_source(file_path, content)
 
             artifacts_dir = worktree_path / ".experiment_artifacts"
             artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -2398,3 +2400,9 @@ def _planning_support_at_base_ref(
             f"(maximum six, up to three reserved for tests): {', '.join(sources)}"
         )
         return sources
+
+
+def _baseline_coverage_only_failure(
+    return_code: int, test_counters: list[dict[str, str]], output: str,
+) -> bool:
+    return coverage_only_failure(return_code, test_counters, output)

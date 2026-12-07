@@ -22,7 +22,7 @@ class PythonVerificationStrategy(VerificationCommandStrategy):
         return (
             (repo_path / "pyproject.toml").exists()
             or (repo_path / "pytest.ini").exists()
-            or (repo_path / "tests").exists()
+            or any((repo_path / "tests").rglob("*.py"))
         )
 
     def build(self, context: VerificationContext) -> VerificationCommands:

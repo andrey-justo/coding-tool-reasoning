@@ -27,14 +27,27 @@ class DotnetVerificationStrategy(VerificationCommandStrategy):
 
     def build(self, context: VerificationContext) -> VerificationCommands:
         repo_path = context.repo_path
-        owning_projects = self._infer_owning_projects(repo_path, context.changed_files)
-        test_projects = self._infer_test_projects(repo_path, owning_projects)
+        hints = context.discovery
+        declared = self._declared_projects(repo_path, hints.projects)
+        owning_projects = list(dict.fromkeys(
+            declared + self._infer_owning_projects(repo_path, context.changed_files)
+        ))
+        graph = self._reference_graph(repo_path)
+        test_projects = (
+            self._declared_projects(repo_path, hints.test_projects)
+            if hints.test_projects else self._infer_test_projects(repo_path, owning_projects, graph)
+        )
+        inventory_scope = not owning_projects and not context.changed_files and not hints.test_projects
+        if inventory_scope:
+            test_projects = [project for project in graph if self._is_test_project(project)]
         generator_projects = self._generator_projects(
             repo_path, owning_projects + test_projects
         )
 
         build_target = self._resolve_build_target(
-            repo_path, owning_projects, test_projects
+            repo_path,
+            [p for p in owning_projects if p not in self._dependencies(test_projects, graph)],
+            test_projects,
         )
         if build_target is None:
             return VerificationCommands(project_type=self.project_type)
@@ -47,31 +60,68 @@ class DotnetVerificationStrategy(VerificationCommandStrategy):
         ]
         if generator_projects:
             build_command.append("-p:EmitCompilerGeneratedFiles=true")
+        for option, value in (("--framework", hints.framework), ("--configuration", hints.configuration)):
+            if value:
+                build_command.extend([option, value])
 
-        test_command: list[str] | None = None
-        if test_projects:
+        test_commands = []
+        for index, project in enumerate(test_projects):
             trx_path = context.junit_xml_path.with_suffix(".trx")
+            results = (
+                trx_path.parent if len(test_projects) == 1
+                else trx_path.parent / f"suite-{index:03d}"
+            )
             test_command = [
                 "dotnet",
                 "test",
-                str(test_projects[0].relative_to(repo_path)),
+                str(project.relative_to(repo_path)),
                 "--no-build",
                 "--nologo",
                 "--logger",
-                f"trx;LogFileName={trx_path.name}",
+                f"trx;LogFilePrefix={trx_path.stem}",
                 "--results-directory",
-                str(trx_path.parent),
+                str(results),
             ]
+            for option, value in (("--framework", hints.framework), ("--configuration", hints.configuration)):
+                if value:
+                    test_command.extend([option, value])
+            test_commands.append(test_command)
 
         return VerificationCommands(
             project_type=self.project_type,
             build_command=build_command,
-            test_command=test_command,
+            test_command=test_commands[0] if test_commands else None,
+            test_commands=test_commands,
+            evidence={
+                "projects": [self._as_argument(repo_path, p) for p in owning_projects],
+                "test_projects": [self._as_argument(repo_path, p) for p in test_projects],
+                "generator_projects": [self._as_argument(repo_path, p) for p in generator_projects],
+                "test_selection": (
+                    "configured" if hints.test_projects else "repository test inventory"
+                    if inventory_scope else "project references and naming"
+                ),
+                "framework": hints.framework,
+                "configuration": hints.configuration,
+                "framework_policy": "Use declared project targets unless a framework is explicitly configured.",
+            },
             pre_build_commands=[
-                ["dotnet", "build", self._as_argument(repo_path, project), "--nologo"]
+                [
+                    "dotnet", "build", self._as_argument(repo_path, project), "--nologo",
+                    *(["--configuration", hints.configuration] if hints.configuration else []),
+                ]
                 for project in generator_projects
             ],
         )
+
+    @staticmethod
+    def _declared_projects(repo_path: Path, paths: tuple[str, ...]) -> list[Path]:
+        projects = []
+        for value in paths:
+            path = (repo_path / value.replace("\\", "/")).resolve()
+            if not path.is_relative_to(repo_path.resolve()) or path.suffix.lower() != ".csproj" or not path.is_file():
+                raise ValueError(f"Configured project must be an existing in-repository .csproj: {value}")
+            projects.append(path)
+        return list(dict.fromkeys(projects))
 
     @staticmethod
     def _generator_projects(repo_path: Path, projects: list[Path]) -> list[Path]:
@@ -160,24 +210,17 @@ class DotnetVerificationStrategy(VerificationCommandStrategy):
         traversal_dir.mkdir(parents=True, exist_ok=True)
         traversal_path = traversal_dir / "gate-targets.proj"
 
-        includes = "\n".join(
-            f'    <GateProject Include="{target}" />' for target in targets
-        )
-        traversal_path.write_text(
-            '<Project DefaultTargets="Build">\n'
-            "  <ItemGroup>\n"
-            f"{includes}\n"
-            "  </ItemGroup>\n"
-            '  <Target Name="Restore">\n'
-            '    <MSBuild Projects="@(GateProject)" Targets="Restore" />\n'
-            "  </Target>\n"
-            '  <Target Name="Build">\n'
-            '    <MSBuild Projects="@(GateProject)" Targets="Build" '
-            'BuildInParallel="true" />\n'
-            "  </Target>\n"
-            "</Project>\n",
-            encoding="utf-8",
-        )
+        document = ET.Element("Project", DefaultTargets="Build")
+        items = ET.SubElement(document, "ItemGroup")
+        for project in targets:
+            ET.SubElement(items, "GateProject", Include=str(project))
+        for name in ("Restore", "Build"):
+            target = ET.SubElement(document, "Target", Name=name)
+            ET.SubElement(
+                target, "MSBuild", Projects="@(GateProject)", Targets=name,
+                BuildInParallel="true",
+            )
+        ET.ElementTree(document).write(traversal_path, encoding="utf-8")
         return traversal_path
 
     @staticmethod
@@ -199,7 +242,7 @@ class DotnetVerificationStrategy(VerificationCommandStrategy):
             while current != repo_path and repo_path in current.parents:
                 projects = sorted(current.glob("*.csproj"))
                 if projects:
-                    owning_projects.append(projects[0])
+                    owning_projects.extend(projects)
                     break
                 current = current.parent
 
@@ -208,7 +251,7 @@ class DotnetVerificationStrategy(VerificationCommandStrategy):
     @staticmethod
     def _is_test_project(project: Path) -> bool:
         stem = project.stem.lower()
-        if stem.endswith(".tests") or stem.endswith(".test"):
+        if stem.endswith((".tests", ".test", "tests")) or ".tests." in stem:
             return True
 
         try:
@@ -218,16 +261,27 @@ class DotnetVerificationStrategy(VerificationCommandStrategy):
 
         return "<istestproject>true</istestproject>" in "".join(
             project_text.lower().split()
-        )
+        ) or "microsoft.net.test.sdk" in project_text.lower()
 
     @classmethod
     def _infer_test_projects(
-        cls, repo_path: Path, owning_projects: list[Path]
+        cls, repo_path: Path, owning_projects: list[Path],
+        references: dict[Path, set[Path]] | None = None,
     ) -> list[Path]:
         test_projects: list[Path] = []
+        references = references if references is not None else cls._reference_graph(repo_path)
+        owners = {p.resolve() for p in owning_projects}
+        matched = set()
+        for project in references:
+            if not cls._is_test_project(project):
+                continue
+            covered = owners & cls._dependencies([project], references)
+            if covered:
+                test_projects.append(project)
+                matched.update(covered)
         for owning_project in owning_projects:
-            # A changed file may already live inside a test project, in which
-            # case no sibling lookup would ever find the suite to execute.
+            if owning_project.resolve() in matched:
+                continue
             if cls._is_test_project(owning_project):
                 test_projects.append(owning_project)
                 continue
@@ -235,14 +289,49 @@ class DotnetVerificationStrategy(VerificationCommandStrategy):
             parent = owning_project.parent.parent
             stem = owning_project.stem
             patterns = [f"{stem}.Tests*", f"{stem}.Test*"]
-            # Projects such as "X.Y.Generators" are usually covered by "X.Y.Tests",
-            # so the last name segment is also tried as a suite prefix.
             if "." in stem:
                 prefix = stem.rsplit(".", 1)[0]
                 patterns.extend([f"{prefix}.Tests*", f"{prefix}.Test*"])
-
             for pattern in patterns:
                 for candidate_dir in sorted(parent.glob(pattern)):
-                    test_projects.extend(sorted(candidate_dir.glob("*.csproj")))
-
+                    test_projects.extend(
+                        p for p in sorted(candidate_dir.glob("*.csproj"))
+                        if cls._is_test_project(p)
+                    )
         return list(dict.fromkeys(test_projects))
+
+    @staticmethod
+    def _dependencies(projects: list[Path], graph: dict[Path, set[Path]]) -> set[Path]:
+        pending, visited = list(projects), set()
+        while pending:
+            current = pending.pop()
+            if current in visited:
+                continue
+            visited.add(current)
+            pending.extend(graph.get(current, set()) - visited)
+        return visited
+
+    @staticmethod
+    def _reference_graph(repo_path: Path) -> dict[Path, set[Path]]:
+        root = repo_path.resolve()
+        projects = [
+            p.resolve() for p in sorted(repo_path.rglob("*.csproj"))
+            if p.resolve().is_relative_to(root)
+            and not set(p.relative_to(repo_path).parts) & {
+                ".git", "bin", "obj", ".experiment_artifacts", "node_modules", "packages",
+            }
+        ]
+        references: dict[Path, set[Path]] = {}
+        for project in projects:
+            try:
+                document = ET.parse(project)
+            except (OSError, ET.ParseError) as error:
+                logger.warning("Cannot inspect project references in %s: %s", project, error)
+                continue
+            references[project] = {
+                (project.parent / element.get("Include", "").replace("\\", "/")).resolve()
+                for element in document.iter()
+                if element.tag.rsplit("}", 1)[-1] == "ProjectReference"
+                and element.get("Include") and "$(" not in element.get("Include", "")
+            }
+        return references

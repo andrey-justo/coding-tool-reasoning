@@ -15,11 +15,13 @@ from src.experiments.issue_mcp_experiment import (
     _resolve_repair_execution,
     _sanitize_build_repair_rounds,
 )
-from src.experiments.repair_agent_loop import repair_with_agent
+from src.experiments.repair_agent_loop import (
+    _full_verification_passed,
+    repair_with_agent,
+)
 from src.mcp.tools.swe_mcp_tools import SweMcpToolRegistry
 from src.models.swe_config import ToolExecutionConfig
 from src.service.source_identity import source_hash
-
 
 ORIGINAL = {
     "A.cs": "class A { int Value => 1; }",
@@ -65,6 +67,14 @@ def _gate(build="fail", test="not-run", tests=2, passed=0, skipped=0):
     }
 
 
+@pytest.mark.parametrize("passed,accepted", [(2, True), (1, False), (0, False)])
+def test_coverage_warning_requires_actual_passing_test_evidence(passed, accepted):
+    assert _full_verification_passed(
+        _gate("pass", "warning", tests=2, passed=passed),
+        require_tests=True, minimum_tests=1, maximum_skipped=0,
+    ) is accepted
+
+
 class _Session:
     def __init__(self, actions, review=None):
         self.actions = iter(actions)
@@ -89,6 +99,66 @@ class _Session:
         return CallToolResult(
             content=[TextContent(type="text", text=json.dumps(next(self.actions)))]
         )
+
+
+@pytest.mark.asyncio
+async def test_invalid_later_decision_retains_provisional_snapshot_without_acceptance(tmp_path):
+    current = dict(ORIGINAL)
+    checkpoint = tmp_path / "checkpoint.json"
+    session = _Session([
+        _action("edit_sources", edits=[_edit("A.cs", ORIGINAL["A.cs"])]),
+        {"action": "search_sources", "rationale": "Missing required query."},
+    ])
+    with pytest.raises(ValueError):
+        await repair_with_agent(
+            session=session, verification_gate=_gate(),
+            generated_code_by_file=current, apply_results={},
+            problem_summary="Preserve actual behavior.", max_attempts=1,
+            run_gate=None, log_lines=[], checkpoint_path=checkpoint,
+        )
+    saved = json.loads(checkpoint.read_bytes())
+    assert saved["status"] == "model_contract_failure"
+    assert saved["accepted"] is False
+    assert current == saved["generated_code_by_file"] == ORIGINAL
+    assert "=> 2" in saved["snapshots"]["1"]["generated_code_by_file"]["A.cs"]
+    assert session.review_states[0]["budget"]["remaining_seconds"] > 0
+
+
+@pytest.mark.asyncio
+async def test_repair_rpc_wait_is_bounded_and_timeout_is_checkpointed(tmp_path):
+    class SlowSession:
+        async def call_tool(self, *args):
+            await asyncio.sleep(10)
+
+    checkpoint = tmp_path / "timeout.json"
+    with pytest.raises(TimeoutError):
+        await repair_with_agent(
+            session=SlowSession(), verification_gate=_gate(),
+            generated_code_by_file=dict(ORIGINAL), apply_results={},
+            problem_summary="Bound the real request.", max_attempts=1,
+            run_gate=None, log_lines=[], max_seconds=0.02,
+            checkpoint_path=checkpoint,
+        )
+    assert json.loads(checkpoint.read_bytes())["status"] == "failed"
+
+
+def test_decision_tool_forwards_remaining_budget_to_model_corrections():
+    from src.mcp.tools.decide_repair_action_tool import DecideRepairActionTool
+
+    budgets = []
+
+    class Client:
+        def chat(self, prompt, *, request_timeout):
+            budgets.append(request_timeout)
+            if len(budgets) == 1:
+                return '<invoke name="search_sources">invalid transport</invoke>'
+            return '{"action":"stop","rationale":"Cannot establish the required contract."}'
+
+    tool = DecideRepairActionTool(SimpleNamespace(_llm_client_cls=Client))
+    result = tool.execute({"budget": {"remaining_seconds": 2.0}})
+    assert result["action"] == "stop"
+    assert len(budgets) == 2
+    assert 0 < budgets[1] <= budgets[0] <= 2.0
 
 
 @pytest.mark.asyncio

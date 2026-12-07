@@ -9,10 +9,353 @@ from types import SimpleNamespace
 import pytest
 
 from src.mcp.tools.verify_testability_gate_tool import VerifyTestabilityGateTool
+from src.models.swe_config import SweMcpConfig
 
 
 def _dummy_registry():
     return object()
+
+
+@pytest.mark.parametrize("error", [FileNotFoundError("missing runtime"), ValueError("invalid runtime")])
+def test_verification_config_errors_are_not_replaced_with_defaults(error):
+    def create_context():
+        raise error
+
+    tool = VerifyTestabilityGateTool(
+        SimpleNamespace(_create_swe_server_context=create_context)
+    )
+
+    with pytest.raises(type(error), match=str(error)):
+        tool._load_verification_config()
+
+
+def test_explicit_runtime_controls_baseline_verification_commands(tmp_path):
+    runtime_path = tmp_path / "runtime.yaml"
+    runtime_path.write_text(
+        "verification:\n"
+        "  project_type: dotnet\n"
+        "  language_overrides:\n"
+        "    c#:\n"
+        "      build_command: [dotnet, build, Subject.csproj, --no-restore]\n"
+        "      test_command: [dotnet, test, Subject.Tests.csproj, --no-build]\n"
+        "      pre_build_commands: []\n",
+        encoding="utf-8",
+    )
+    tool = VerifyTestabilityGateTool(
+        SimpleNamespace(
+            _create_swe_server_context=lambda: SimpleNamespace(
+                config=SweMcpConfig.load(str(tmp_path), config_path=str(runtime_path))
+            )
+        )
+    )
+
+    commands = tool._discover_verification_commands(
+        repo_path=tmp_path,
+        junit_xml_path=tmp_path / "junit.xml",
+        coverage_xml_path=tmp_path / "coverage.xml",
+        changed_files=[],
+        verification_config=tool._load_verification_config(),
+    )
+
+    assert commands["build_command"] == ["dotnet", "build", "Subject.csproj", "--no-restore"]
+    assert commands["test_command"] == ["dotnet", "test", "Subject.Tests.csproj", "--no-build"]
+
+
+def test_empty_candidate_uses_declared_selection_and_keeps_real_failure_category(monkeypatch, tmp_path):
+    tool = VerifyTestabilityGateTool(
+        _dummy_registry(), verification_config={
+            "selection_files": ["Subject.cs"], "build_recovery_policy": "disabled",
+        }
+    )
+
+    def setup(command, **kwargs):
+        if "add" in command:
+            from src.service.source_text import write_source
+            write_source(Path(command[-2]) / "Subject.cs", "class Subject {}")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("src.mcp.tools.verify_testability_gate_tool.subprocess.run", setup)
+
+    def discover(**kwargs):
+        assert kwargs["changed_files"] == ["Subject.cs"]
+        return {"project_type": "dotnet", "build_command": ["dotnet", "build"]}
+
+    monkeypatch.setattr(tool, "_discover_verification_commands", discover)
+    monkeypatch.setattr(tool, "_run_command_with_timeout", lambda *args, **kwargs: {
+        "status": "fail", "exit_code": 1, "stdout_tail": "NU1301 SSL HandshakeFailure",
+    })
+    result = tool.execute(str(tmp_path), "base", {})
+    assert result["failure_category"] == "dependency_tls"
+    assert result["build"]["failure_category"] == "dependency_tls"
+    assert result["selection_files"] == ["Subject.cs"]
+    assert result["test"]["status"] == "not-run"
+
+
+def test_build_recovery_integration_records_every_command_and_duration(monkeypatch, tmp_path):
+    tool = VerifyTestabilityGateTool(_dummy_registry())
+    monkeypatch.setattr(
+        "src.mcp.tools.verify_testability_gate_tool.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(tool, "_load_verification_config", lambda: {"build_recovery_policy": "known"})
+    monkeypatch.setattr(tool, "_discover_verification_commands", lambda **kwargs: {
+        "project_type": "dotnet", "build_command": ["dotnet", "build", "Tests.csproj"],
+    })
+    initial = {"status": "fail", "duration_seconds": 2.0, "stdout": "error MSB4019"}
+    final = {"status": "pass", "duration_seconds": 4.0, "recovery_command": ["recovered"]}
+    monkeypatch.setattr(tool, "_run_command_with_timeout", lambda *args, **kwargs: initial)
+
+    def recover(**kwargs):
+        assert kwargs["failed"] is initial
+        assert kwargs["policy"] == "known"
+        assert 0 < kwargs["timeout_seconds"] <= 20
+        return final, [
+            {"action": "run_candidate", "command": ["fallback1"],
+             "result": {"status": "fail", "duration_seconds": 3.0}},
+            {"action": "run_candidate", "command": ["recovered"],
+             "result": {"status": "pass", "duration_seconds": 4.0}},
+        ]
+
+    monkeypatch.setattr("src.mcp.tools.verify_testability_gate_tool.recover_build", recover)
+    result = tool.execute(str(tmp_path), "HEAD", {}, timeout_seconds=20)
+    assert result["build"]["status"] == "pass"
+    assert result["build"]["command"] == ["recovered"]
+    assert result["build"]["duration_seconds"] == 9.0
+    assert [stage["command"] for stage in result["build"]["stages"]] == [
+        ["dotnet", "build", "Tests.csproj"], ["fallback1"], ["recovered"],
+    ]
+
+
+@pytest.mark.parametrize("failed,extra_error,expected", [(0, "", "warning"), (1, "", "fail"), (0, "\nerror CS1002: broken", "fail")])
+@pytest.mark.parametrize("coverage_policy", ["warning", "fail"])
+def test_custom_trx_metrics_survive_failures_and_only_coverage_becomes_warning(
+    monkeypatch, tmp_path, failed, extra_error, expected, coverage_policy,
+):
+    tool = VerifyTestabilityGateTool(
+        _dummy_registry(),
+        verification_config=SweMcpConfig(
+            verification={"coverage_failure_policy": coverage_policy}
+        ).verification,
+    )
+    if coverage_policy == "fail" and expected == "warning":
+        expected = "fail"
+    monkeypatch.setattr(
+        "src.mcp.tools.verify_testability_gate_tool.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(tool, "_preserve_artifact", lambda path, logs: str(path))
+    monkeypatch.setattr(tool, "_discover_verification_commands", lambda **kwargs: {
+        "project_type": "dotnet", "build_command": ["build"],
+        "test_command": ["test", "tests.csproj", "--results-directory", str(kwargs["repo_path"] / "results")],
+    })
+
+    def run(command, cwd, timeout_seconds):
+        output = ""
+        if command[0] == "test":
+            directory = cwd / "results"
+            directory.mkdir()
+            (directory / "verification.trx").write_text(
+                f'<TestRun><Counters total="2" executed="2" passed="{2 - failed}" failed="{failed}" /></TestRun>',
+                encoding="utf-8",
+            )
+            (cwd / "coverage.cobertura.xml").write_text('<coverage line-rate="0.9996" />', encoding="utf-8")
+            output = "coverlet.msbuild.targets(72,5): error : The minimum line coverage is below the specified 100" + extra_error
+        return {
+            "status": "pass" if command[0] == "build" else "fail",
+            "exit_code": 0 if command[0] == "build" else 1,
+            "stdout": output, "stderr": "", "stdout_tail": output,
+            "stderr_tail": "", "timed_out": False, "duration_seconds": 0.1,
+        }
+
+    monkeypatch.setattr(tool, "_run_command_with_timeout", run)
+    result = tool.execute(str(tmp_path), "HEAD", {})
+    assert result["testability_gate"]["test_status"] == expected
+    assert result["test"]["exit_code"] == 1
+    assert result["junit"]["totals"]["failures"] == failed
+    assert result["test_pass_rate"]["rate"] == (2 - failed) / 2
+    assert result["coverage"]["line_percent"] == pytest.approx(99.96)
+    assert bool(result["warnings"]) is (failed == 0 and not extra_error)
+
+
+@pytest.mark.parametrize("first,last,expected", [
+    ("pass", "pass", "pass"),
+    ("fail", "pass", "fail"),
+    ("fail", "coverage", "fail"),
+    ("coverage", "coverage", "warning"),
+])
+def test_all_selected_suites_run_and_preserve_distinct_native_results(
+    monkeypatch, tmp_path, first, last, expected,
+):
+    tool = VerifyTestabilityGateTool(_dummy_registry())
+    monkeypatch.setattr(
+        "src.mcp.tools.verify_testability_gate_tool.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    commands = []
+
+    def discover(**kwargs):
+        root = kwargs["repo_path"]
+        tests = [
+            ["test", mode, "--results-directory", str(root / f"suite-{index}")]
+            for index, mode in enumerate((first, last))
+        ]
+        return {"build_command": ["build"], "test_command": tests[0], "test_commands": tests}
+
+    monkeypatch.setattr(tool, "_discover_verification_commands", discover)
+
+    def run(command, cwd, timeout_seconds):
+        commands.append(command)
+        mode = command[1] if command[0] == "test" else "pass"
+        if command[0] == "test":
+            directory = Path(command[-1])
+            directory.mkdir()
+            (directory / "results.trx").write_text(
+                '<TestRun><Counters total="2" executed="2" passed="2" failed="0" /></TestRun>',
+                encoding="utf-8",
+            )
+        return {
+            "status": "pass" if mode == "pass" else "fail",
+            "exit_code": 0 if mode == "pass" else 1,
+            "stdout": (
+                "coverlet.msbuild.targets(72,5): error : The minimum line coverage is below the specified 100"
+                if mode == "coverage" else ""
+            ),
+            "duration_seconds": 0.1,
+        }
+
+    def preserve(path, logs):
+        destination = tmp_path / f"{path.parent.name}-{path.name}"
+        shutil.copyfile(path, destination)
+        return str(destination)
+
+    monkeypatch.setattr(tool, "_run_command_with_timeout", run)
+    monkeypatch.setattr(tool, "_preserve_artifact", preserve)
+    result = tool.execute(str(tmp_path), "base", {})
+    assert len(commands) == 3
+    assert result["test"]["status"] == expected
+    assert len(result["test"]["stages"]) == 2
+    assert result["junit"]["totals"]["tests"] == 4
+    assert len(result["junit"]["paths"]) == 2
+    assert all(Path(path).is_file() for path in result["junit"]["paths"])
+
+
+def test_test_budget_cannot_publish_partial_suite_execution_as_a_pass(monkeypatch, tmp_path):
+    tool = VerifyTestabilityGateTool(_dummy_registry())
+    monkeypatch.setattr(
+        "src.mcp.tools.verify_testability_gate_tool.subprocess.run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(tool, "_discover_verification_commands", lambda **kwargs: {
+        "build_command": ["build"], "test_command": ["test", "one"],
+        "test_commands": [["test", "one"], ["test", "two"]],
+    })
+    clock = [0.0]
+    monkeypatch.setattr("src.mcp.tools.verify_testability_gate_tool.time.monotonic", lambda: clock[0])
+
+    def run(command, **kwargs):
+        if command[0] == "test":
+            clock[0] += 11
+        return {"status": "pass", "exit_code": 0, "duration_seconds": 0.1}
+
+    monkeypatch.setattr(tool, "_run_command_with_timeout", run)
+    result = tool.execute(str(tmp_path), "base", {}, timeout_seconds=10)
+    assert result["test"]["status"] == "timeout"
+    assert result["test"]["stages"][-1]["not_started"] is True
+    assert result["failure_category"] == "timeout"
+
+
+def test_discovery_only_exports_portable_plan_without_executing_build_or_tests(monkeypatch, tmp_path):
+    from src.experiments.verification_plan import discover_plan
+    from src.models.swe_config import VerificationConfig
+
+    def setup(command, **kwargs):
+        assert command[0] == "git"
+        if "add" in command:
+            root = Path(command[-2])
+            (root / "Core.csproj").write_text("<Project/>", encoding="utf-8")
+            (root / "Contract.csproj").write_text(
+                '<Project><PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup>'
+                '<ItemGroup><ProjectReference Include="Core.csproj"/></ItemGroup></Project>',
+                encoding="utf-8",
+            )
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr("src.mcp.tools.verify_testability_gate_tool.subprocess.run", setup)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Inspection must not execute build/test commands.")
+
+    monkeypatch.setattr(VerifyTestabilityGateTool, "_run_command_with_timeout", forbidden)
+    plan = discover_plan(tmp_path, "a" * 40, VerificationConfig(
+        project_type="dotnet", discovery={"projects": ["Core.csproj"]},
+    ))
+    assert plan["status"] == "resolved"
+    assert plan["verification"] == "not_run"
+    assert plan["discovery"]["working_directory"] == "{repo_path}"
+    assert plan["discovery"]["evidence"]["test_projects"] == ["Contract.csproj"]
+    assert plan["discovery"]["test_command"][2] == "Contract.csproj"
+
+
+def test_declared_selection_never_hides_new_candidate_files(monkeypatch, tmp_path):
+    tool = VerifyTestabilityGateTool(
+        _dummy_registry(), verification_config={"selection_files": ["Pinned.cs"]},
+    )
+
+    def setup(command, **kwargs):
+        if "add" in command:
+            (Path(command[-2]) / "Pinned.cs").write_text("class Pinned {}", encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    def discover(**kwargs):
+        assert kwargs["changed_files"] == ["Pinned.cs", "New.cs"]
+        return {"build_command": ["build"]}
+
+    monkeypatch.setattr("src.mcp.tools.verify_testability_gate_tool.subprocess.run", setup)
+    monkeypatch.setattr(tool, "_discover_verification_commands", discover)
+    result = tool.execute(
+        str(tmp_path), "base", {"New.cs": "class New {}"}, discovery_only=True,
+    )
+    assert result["discovery_only"] is True
+    assert result["build"]["status"] == result["test"]["status"] == "not-run"
+
+
+def test_plan_cli_persists_unresolved_discovery_without_success_fallback(monkeypatch, tmp_path, caplog):
+    import json
+
+    from src.experiments import verification_plan
+
+    def unresolved(*args):
+        raise ValueError("Multiple verification ecosystems detected.")
+
+    monkeypatch.setattr(verification_plan, "discover_plan", unresolved)
+    destination = tmp_path / "plan.json"
+    assert verification_plan.main([
+        "--repo-path", str(tmp_path), "--base-ref", "a" * 40,
+        "--output", str(destination),
+    ]) == 2
+    data = json.loads(destination.read_text())
+    assert data["status"] == "unresolved"
+    assert data["verification"] == "not_run"
+    assert "Multiple verification ecosystems" in caplog.text
+
+
+def test_same_trx_through_different_directory_spellings_is_counted_once(tmp_path):
+    child = tmp_path / "child"
+    child.mkdir()
+    artifacts = tmp_path / ".experiment_artifacts"
+    artifacts.mkdir()
+    (artifacts / "verification.trx").write_text(
+        '<TestRun><Counters total="2" executed="2" passed="1" failed="1" /></TestRun>'
+    )
+    directories = VerifyTestabilityGateTool._result_directories(
+        ["dotnet", "test", "--results-directory", str(artifacts)], child / ".."
+    )
+    totals = [
+        VerifyTestabilityGateTool._parse_trx_totals(path)
+        for directory in directories for path in directory.glob("*.trx")
+    ]
+    assert sum(row["tests"] for row in totals) == 2
+    assert sum(row["failures"] for row in totals) == 1
 
 
 def test_parse_junit_totals_for_testsuite(tmp_path: Path) -> None:
@@ -30,6 +373,19 @@ def test_parse_junit_totals_for_testsuite(tmp_path: Path) -> None:
         "skipped": 1,
         "passed": 2,
     }
+
+
+@pytest.mark.parametrize("counters", [
+    'total="2" executed="2" passed="-1" failed="3"',
+    'total="2" executed="2" passed="1" failed="0"',
+    'total="2" executed="2" passed="2" inProgress="1"',
+    'total="unknown" executed="2" passed="2"',
+])
+def test_invalid_trx_evidence_remains_unavailable_and_logged(tmp_path, caplog, counters):
+    path = tmp_path / "invalid.trx"
+    path.write_text(f"<TestRun><Counters {counters} /></TestRun>", encoding="utf-8")
+    assert VerifyTestabilityGateTool._parse_trx_totals(path) is None
+    assert "Cannot use TRX test metrics" in caplog.text
 
 
 @pytest.mark.parametrize("prerequisite_status", ["pass", "fail", "timeout"])
