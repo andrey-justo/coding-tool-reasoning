@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
@@ -8,6 +12,7 @@ from src.service.code_sanitization import (
     VerificationContext,
     VerificationStrategyResolver,
 )
+from src.service.code_sanitization.maven_verification import collect_reports, main
 
 
 def _context(repo: Path, changed: tuple[str, ...] = (), language: str | None = None):
@@ -92,10 +97,6 @@ def test_java_maven_resolution_and_overrides(tmp_path: Path) -> None:
 
 
 def test_surefire_evidence_counts_and_invalid_results(tmp_path: Path) -> None:
-    import xml.etree.ElementTree as ET
-
-    from src.service.code_sanitization.maven_verification import collect_reports
-
     source = tmp_path / "TEST-example.xml"
     source.write_text(
         '<testsuite tests="4" failures="1" errors="1" skipped="1">'
@@ -123,12 +124,6 @@ def test_surefire_evidence_counts_and_invalid_results(tmp_path: Path) -> None:
 def test_maven_runner_separates_build_and_test_jdks_and_keeps_failures(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, return_code: int,
 ) -> None:
-    import os
-    import subprocess
-    import sys
-
-    from src.service.code_sanitization.maven_verification import main
-
     java = tmp_path / "build-jdk"
     test_java = tmp_path / "test-jdk"
     executable = "java.exe" if os.name == "nt" else "java"
@@ -271,8 +266,6 @@ def test_nested_maven_root_is_discovered_without_python_parent_interference(tmp_
 
 
 def test_traversal_escapes_project_paths_and_invalid_hints_do_not_fall_back(tmp_path):
-    import xml.etree.ElementTree as ET
-
     for name in ("R&D.csproj", "Other.csproj"):
         (tmp_path / name).write_text("<Project/>", encoding="utf-8")
     result = VerificationStrategyResolver(config={
