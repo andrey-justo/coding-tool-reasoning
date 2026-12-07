@@ -40,13 +40,60 @@ from src.experiments.campaign_runner import (
     ledger_lock,
     load_plan,
     materialize_study,
+    prepare_campaign_repositories,
     recover_campaign,
     resolve_execution_config,
     run_campaign,
 )
-from src.models.study_campaign import StudyCampaign, StudyExecutionConfig
+from src.experiments.repository_prepare import PreparedRepository, prepare_repository
+from src.models.study_campaign import (
+    RepositoryPreparationConfig,
+    StudyCampaign,
+    StudyExecutionConfig,
+)
 from src.models.swe_config import SweMcpConfig
 from tests.unit.test_structural_metrics import synthetic_input
+
+
+def test_atomic_write_retries_windows_sharing_failure(tmp_path, monkeypatch, caplog):
+    target = tmp_path / "progress.json"
+    target.write_text("original", encoding="utf-8")
+    replace = Path.replace
+    calls = []
+
+    def temporarily_locked(path, destination):
+        calls.append(destination)
+        if len(calls) == 1:
+            error = PermissionError("snapshot in use")
+            error.winerror = 5
+            raise error
+        return replace(path, destination)
+
+    monkeypatch.setattr(Path, "replace", temporarily_locked)
+    monkeypatch.setattr(campaign_runner.time, "sleep", Mock())
+    campaign_runner._atomic_write(target, "updated")
+    assert len(calls) == 2
+    assert target.read_text(encoding="utf-8") == "updated"
+    assert "temporarily locked" in caplog.text
+    assert list(tmp_path.iterdir()) == [target]
+
+
+@pytest.mark.parametrize("winerror,attempts", [(5, 8), (32, 8), (None, 1)])
+def test_atomic_write_surfaces_persistent_or_unrelated_permission_errors(
+    tmp_path, monkeypatch, winerror, attempts,
+):
+    target = tmp_path / "progress.json"
+    target.write_text("original", encoding="utf-8")
+    error = PermissionError("cannot replace snapshot")
+    error.winerror = winerror
+    replace = Mock(side_effect=error)
+    monkeypatch.setattr(Path, "replace", replace)
+    monkeypatch.setattr(campaign_runner.time, "sleep", Mock())
+    with pytest.raises(PermissionError, match="cannot replace snapshot"):
+        campaign_runner._atomic_write(target, "updated")
+    assert replace.call_count == attempts
+    assert target.read_text(encoding="utf-8") == "original"
+    assert list(tmp_path.iterdir()) == [target]
 
 
 @pytest.fixture(scope="module")
@@ -341,6 +388,12 @@ def test_resume_preserves_completed_attempts_and_pairs(ready_plan):
     assert first["execution_statuses"] == {"completed": 6}
     assert first["studies"]["strictness"]["complete_pairs"] == 4
     assert first["studies"]["strictness"]["gate_and_m1_eligible_pairs"] == 4
+    progress_path = Path(first["progress_path"])
+    progress = json.loads(progress_path.read_text(encoding="utf-8"))
+    assert progress["completed_tasks"] == progress["processed_tasks"] == 6
+    assert progress["running_tasks"] == progress["remaining_tasks"] == 0
+    assert progress["eta_seconds"] == 0
+    assert progress["timing_samples"] == 6
     before = ledger_rows(ledger, "attempts")
     worker = Mock(side_effect=AssertionError("Completed trials must not run again."))
     run_campaign(ledger, max_trials=6, retry_failed=True, worker=worker)
@@ -466,7 +519,13 @@ def test_exports_include_blocked_incomplete_and_all_attempts(ready_plan, tmp_pat
     output = tmp_path / "export"
     export_campaign(ledger, output)
     summary = json.loads((output / "summary.json").read_text(encoding="utf-8"))
-    assert summary == campaign_status(ledger)
+    current = campaign_status(ledger)
+    assert {key: value for key, value in summary.items() if key != "progress"} == {
+        key: value for key, value in current.items() if key != "progress"
+    }
+    assert current["progress"]["completed_tasks"] == 1
+    assert current["progress"]["blocked_tasks"] == 1
+    assert current["progress"]["pending_tasks"] == 4
     with (output / "executions.csv").open(encoding="utf-8", newline="") as stream:
         rows = list(csv.DictReader(stream))
     assert len(rows) == 6
@@ -636,6 +695,7 @@ def test_worker_command_and_frozen_runtime_without_launching_process(
     summary = run_campaign(ledger, max_trials=1, worker=campaign_runner.execute_trial)
     assert summary["execution_statuses"]["completed"] == 1
     command, options = captured[0]
+    assert command[command.index("--measurement-mode") + 1] == "required"
     assert "--sampling-controls-unavailable" in command
     assert "--temperature" not in command
     assert "--seed" not in command
@@ -1105,3 +1165,481 @@ def test_materialize_cli_never_initializes_ledger_or_executes_workers(
     initialize.assert_not_called()
     worker.assert_not_called()
     assert "Materialized 90 execution YAMLs" in capsys.readouterr().out
+
+
+@pytest.fixture(scope="module")
+def ablation_plan():
+    return build_campaign_plan(
+        WORKSPACE / "experiments" / "planning-ablation-pilot" / "campaign.yaml"
+    )
+
+
+def _preparation_git(repo, *args):
+    return subprocess.check_output(
+        [
+            "git",
+            "-C",
+            str(repo),
+            "-c",
+            "user.name=Campaign test",
+            "-c",
+            "user.email=campaign-test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            *args,
+        ],
+        text=True,
+        stderr=subprocess.STDOUT,
+        timeout=30,
+    ).strip()
+
+
+@pytest.fixture
+def preparation_remote(tmp_path):
+    seed = tmp_path / "seed"
+    seed.mkdir()
+    _preparation_git(seed, "init", "--initial-branch=main")
+    (seed / "code.txt").write_text("pinned baseline", encoding="utf-8")
+    _preparation_git(seed, "add", ".")
+    _preparation_git(seed, "commit", "-m", "Pinned baseline")
+    base = _preparation_git(seed, "rev-parse", "HEAD")
+    remote = tmp_path / "remote.git"
+    _preparation_git(tmp_path, "clone", "--bare", str(seed), str(remote))
+    return seed, remote.as_uri(), base
+
+
+@pytest.mark.parametrize("default_branch", ["main", "master"])
+def test_repository_preparation_clones_and_is_idempotent_at_pinned_commit(
+    preparation_remote, tmp_path, default_branch
+):
+    seed, url, base = preparation_remote
+    if default_branch != "main":
+        _preparation_git(seed, "branch", "-m", default_branch)
+        _preparation_git(seed, "push", url, default_branch)
+        _preparation_git(
+            tmp_path,
+            "--git-dir",
+            str(tmp_path / "remote.git"),
+            "symbolic-ref",
+            "HEAD",
+            f"refs/heads/{default_branch}",
+        )
+    (seed / "code.txt").write_text("new remote main", encoding="utf-8")
+    _preparation_git(seed, "commit", "-am", "Advance remote")
+    _preparation_git(seed, "push", url, default_branch)
+    source, worktree = tmp_path / "cache", tmp_path / "experiment"
+    first = prepare_repository(source, worktree, url, base, "study/test", 30)
+    assert first.cloned and first.created_worktree
+    assert first.default_commit != base
+    assert first.default_branch == default_branch
+    assert (worktree / "code.txt").read_text(encoding="utf-8") == "pinned baseline"
+    assert _preparation_git(worktree, "branch", "--show-current") == "study/test"
+    again = prepare_repository(source, worktree, url, base, "study/test", 30)
+    assert not again.cloned and not again.created_worktree
+    assert again.base_commit == base
+    (worktree / "code.txt").write_text("do not discard", encoding="utf-8")
+    with pytest.raises(ValueError, match="local changes"):
+        prepare_repository(source, worktree, url, base, "study/test", 30)
+    assert (worktree / "code.txt").read_text(encoding="utf-8") == "do not discard"
+
+
+def test_repository_preparation_preserves_dirty_source_and_fetches_default_branch(
+    preparation_remote, tmp_path
+):
+    seed, url, base = preparation_remote
+    _preparation_git(seed, "branch", "-m", "development")
+    _preparation_git(tmp_path, "clone", url, str(tmp_path / "source"))
+    source = tmp_path / "source"
+    (source / "code.txt").write_text("staged local work", encoding="utf-8")
+    _preparation_git(source, "add", "code.txt")
+    (source / "untracked.txt").write_text("local note", encoding="utf-8")
+    before = _preparation_git(source, "status", "--porcelain")
+    (seed / "code.txt").write_text("updated remote", encoding="utf-8")
+    _preparation_git(seed, "commit", "-am", "Advance remote")
+    _preparation_git(seed, "push", url, "development:main")
+    prepared = prepare_repository(
+        source, tmp_path / "worktree", url, base, "study/preserved", 30
+    )
+    assert not prepared.cloned
+    assert prepared.default_commit != base
+    assert _preparation_git(source, "rev-parse", "HEAD") == base
+    assert _preparation_git(source, "branch", "--show-current") == "main"
+    assert _preparation_git(source, "status", "--porcelain") == before
+    assert (source / "code.txt").read_text(encoding="utf-8") == "staged local work"
+    assert (source / "untracked.txt").read_text(encoding="utf-8") == "local note"
+
+
+def test_repository_preparation_rejects_wrong_remote_and_unavailable_pin(
+    preparation_remote, tmp_path
+):
+    _, url, base = preparation_remote
+    source, worktree = tmp_path / "source", tmp_path / "worktree"
+    _preparation_git(tmp_path, "clone", url, str(source))
+    with pytest.raises(ValueError, match="does not match"):
+        prepare_repository(
+            source, worktree, (tmp_path / "other.git").as_uri(), base, "study/test", 30
+        )
+    with pytest.raises(RuntimeError, match="Git fetch failed"):
+        prepare_repository(source, worktree, url, "0" * 40, "study/test", 30)
+    assert not worktree.exists()
+    assert _preparation_git(source, "rev-parse", "HEAD") == base
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_repository_start_folder_and_managed_worktree_paths(
+    referenced_campaign, tmp_path, existing
+):
+    data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
+    data["repositories"] = {
+        "root": str(tmp_path / "cache"),
+        "worktree_root": str(tmp_path / "worktrees"),
+    }
+    target = tmp_path / "task.yaml"
+    for reference in data["studies"][0]["experiments"]:
+        path = Path(reference)
+        experiment = yaml.safe_load(path.read_text(encoding="utf-8"))
+        task = yaml.safe_load(Path(experiment["task_config"]).read_text(encoding="utf-8"))
+        task.update(
+            base_commit="a" * 40,
+            repo_path=str(tmp_path / "existing") if existing else None,
+        )
+        target.write_text(yaml.safe_dump(task), encoding="utf-8")
+        experiment["task_config"] = str(target)
+        path.write_text(yaml.safe_dump(experiment), encoding="utf-8")
+    referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
+    plan = build_campaign_plan(referenced_campaign)
+    assert len({job.repo_path for job in plan.jobs}) == 1
+    for job in plan.jobs:
+        assert Path(job.source_repo_path) == (
+            tmp_path / "existing"
+            if existing
+            else tmp_path / "cache" / "dotnet" / "runtime"
+        )
+        assert Path(job.repo_path).is_relative_to(tmp_path / "worktrees")
+        assert job.repository_branch.startswith(f"study/{plan.campaign.campaign_id}/")
+        assert any("preparation record is missing" in item for item in job.blockers)
+
+
+def test_repository_preparation_cli_deduplicates_without_launching_or_freezing(
+    ready_plan, tmp_path, monkeypatch
+):
+    plan = ready_plan.model_copy(deep=True)
+    plan.campaign.repositories = RepositoryPreparationConfig(
+        root=str(tmp_path / "cache"), worktree_root=str(tmp_path / "worktrees")
+    )
+    for index, job in enumerate(plan.jobs):
+        job.source_repo_path = str(tmp_path / "source")
+        job.repo_path = str(tmp_path / f"worktree-{index // 3}")
+        job.repository_url = "https://github.com/example/repo.git"
+        job.repository_branch = f"study/test-{index // 3}"
+        job.base_commit = "a" * 40
+    plan.inputs[plan.manifest_path] = file_hash(Path(plan.manifest_path))
+    freeze(plan)
+
+    def prepared(source, worktree, url, base, branch, timeout):
+        return PreparedRepository(
+            source_repo=str(source),
+            worktree_path=str(worktree),
+            repository_url=url,
+            base_commit=base,
+            branch=branch,
+            default_branch="main",
+            default_commit="b" * 40,
+            cloned=False,
+            created_worktree=True,
+        )
+
+    prepare = Mock(side_effect=prepared)
+    initialize = Mock(side_effect=AssertionError("Must not initialize a ledger."))
+    run = Mock(side_effect=AssertionError("Must not execute trials."))
+    monkeypatch.setattr(campaign_runner, "build_campaign_plan", Mock(return_value=plan))
+    monkeypatch.setattr(campaign_runner, "prepare_repository", prepare)
+    monkeypatch.setattr(campaign_runner, "initialize_ledger", initialize)
+    monkeypatch.setattr(campaign_runner, "run_campaign", run)
+    assert (
+        campaign_runner.main(["prepare-repositories", "--config", "campaign.yaml"])
+        == 0
+    )
+    assert prepare.call_count == 2
+    record = json.loads(
+        (Path(plan.artifact_root) / "repository-preparation.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert len(record["repositories"]) == 2
+    assert not Path(plan.ledger_path).exists()
+    initialize.assert_not_called()
+    run.assert_not_called()
+    plan.jobs[-1].base_commit = None
+    freeze(plan)
+    prepare.reset_mock()
+    with pytest.raises(ValueError, match="pinned base_commit"):
+        prepare_campaign_repositories(plan)
+    prepare.assert_not_called()
+
+
+def test_model_campaigns_share_balanced_sources_but_isolate_outputs(ablation_plan):
+    sonnet = build_campaign_plan(
+        Path(ablation_plan.manifest_path).with_name("campaign-sonnet.yaml")
+    )
+    assert sonnet.campaign.studies == ablation_plan.campaign.studies
+    assert sonnet.campaign.cohorts == ablation_plan.campaign.cohorts
+    assert sonnet.campaign.execution.repair == ablation_plan.campaign.execution.repair
+    assert (
+        sonnet.campaign.execution.verification
+        == ablation_plan.campaign.execution.verification
+    )
+    assert sonnet.campaign.model != ablation_plan.campaign.model
+    assert sonnet.ledger_path != ablation_plan.ledger_path
+    assert sonnet.artifact_root != ablation_plan.artifact_root
+    assert {job.id for job in sonnet.jobs}.isdisjoint(
+        job.id for job in ablation_plan.jobs
+    )
+    for plan in (ablation_plan, sonnet):
+        assert len(plan.jobs) == len(plan.pairs) == 30
+        assert len({job.slot for job in plan.jobs}) == 10
+        assert Counter(job.planning_mode for job in plan.jobs) == {
+            "none": 10,
+            "generic": 10,
+            "grounded": 10,
+        }
+        assert all(job.blockers for job in plan.jobs)
+    assert {job.experiment_config for job in sonnet.jobs} == {
+        job.experiment_config for job in ablation_plan.jobs
+    }
+
+
+def test_ablation_pilot_materializes_thirty_balanced_blocked_executions(
+    ablation_plan, tmp_path
+):
+    assert len(ablation_plan.jobs) == 30
+    assert len({job.block_key for job in ablation_plan.jobs}) == 10
+    assert len(ablation_plan.pairs) == 30
+    assert Counter(job.planning_mode for job in ablation_plan.jobs) == {
+        "none": 10,
+        "generic": 10,
+        "grounded": 10,
+    }
+    directory = tmp_path / "executions"
+    index = materialize_study(ablation_plan, "planning-ablation", directory)
+    with index.open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    assert len(rows) == len(list(directory.glob("*.yaml"))) == 30
+    assert not list(directory.glob("*.sqlite"))
+    for row in rows:
+        configuration = directory / row["experiment_config"]
+        job = resolve_execution_config(ablation_plan, configuration)
+        payload = StudyExecutionConfig.model_validate(
+            yaml.safe_load(configuration.read_text(encoding="utf-8"))
+        )
+        assert payload.model == ablation_plan.campaign.model
+        assert payload.planning_mode == row["planning_mode"] == job.planning_mode
+        assert payload.status == row["status"] == "blocked"
+        assert any("not implemented or qualified" in item for item in payload.blockers)
+        assert any("historical evidence cutoff" in item for item in payload.blockers)
+        assert payload.task_config is not None
+        assert (directory / payload.task_config).resolve().is_file()
+
+
+@pytest.mark.parametrize("mode", ["none", "generic", "grounded"])
+def test_ablation_mode_cannot_run_even_if_blockers_are_cleared(
+    ablation_plan, tmp_path, mode
+):
+    job = next(job for job in ablation_plan.jobs if job.planning_mode == mode)
+    job = job.model_copy(update={"blockers": []})
+    output = tmp_path / "must-not-exist"
+    with pytest.raises(ValueError, match="unsupported or blocked"):
+        campaign_runner.execute_trial(
+            job, ablation_plan, output, "test", threading.Event()
+        )
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("field,value", [("planning_mode", "none"), ("model", None)])
+def test_ablation_execution_cannot_change_mode_or_omit_model(
+    ablation_plan, tmp_path, field, value
+):
+    materialize_study(ablation_plan, "planning-ablation", tmp_path)
+    job = next(job for job in ablation_plan.jobs if job.planning_mode == "grounded")
+    path = tmp_path / campaign_runner._execution_filename(ablation_plan, job)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data[field] = value
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="Execution configuration"):
+        resolve_execution_config(ablation_plan, path)
+
+
+@pytest.fixture
+def referenced_campaign(ablation_plan, tmp_path):
+    data = ablation_plan.campaign.model_dump(mode="json")
+    data["config_root"] = str(WORKSPACE)
+    references = []
+    for reference in data["studies"][0]["experiments"][:3]:
+        source = Path(ablation_plan.manifest_path).parent / reference.replace("\\", "/")
+        experiment = yaml.safe_load(source.read_text(encoding="utf-8"))
+        experiment["task_config"] = str(
+            (source.parent / experiment["task_config"].replace("\\", "/")).resolve()
+        )
+        target = tmp_path / source.name
+        target.write_text(yaml.safe_dump(experiment), encoding="utf-8")
+        references.append(str(target))
+    data["studies"][0]["experiments"] = references
+    path = tmp_path / "campaign.yaml"
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return path
+
+
+def test_ablation_rejects_partial_or_duplicate_mode_definitions(referenced_campaign):
+    data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
+    path = Path(data["studies"][0]["experiments"][0])
+    experiment = yaml.safe_load(path.read_text(encoding="utf-8"))
+    experiment["condition"]["planning_mode"] = None
+    path.write_text(yaml.safe_dump(experiment), encoding="utf-8")
+    with pytest.raises(ValidationError, match="distinct explicit modes"):
+        build_campaign_plan(referenced_campaign)
+    experiment["condition"]["planning_mode"] = "generic"
+    path.write_text(yaml.safe_dump(experiment), encoding="utf-8")
+    with pytest.raises(ValidationError, match="distinct explicit modes"):
+        build_campaign_plan(referenced_campaign)
+
+
+def test_model_override_is_frozen_and_cannot_reuse_another_models_ledger(
+    ablation_plan, tmp_path
+):
+    override = build_campaign_plan(
+        Path(ablation_plan.manifest_path), model_alias="copilot-claude-sonnet-5.5"
+    )
+    assert override.campaign.model.provider == "CopilotSDK"
+    assert override.plan_sha256 != ablation_plan.plan_sha256
+    directory = tmp_path / "executions"
+    materialize_study(override, "planning-ablation", directory)
+    configuration = next(directory.glob("*.yaml"))
+    resolve_execution_config(override, configuration)
+    with pytest.raises(ValueError, match="Execution configuration"):
+        resolve_execution_config(ablation_plan, configuration)
+    ledger = initialize_ledger(ablation_plan, tmp_path / "pilot.sqlite")
+    with pytest.raises(ValueError, match="different frozen plan"):
+        initialize_ledger(override, ledger)
+    with pytest.raises(ValueError, match="exactly one available-model"):
+        build_campaign_plan(
+            Path(ablation_plan.manifest_path), model_alias="not-registered"
+        )
+
+
+def test_model_override_preserves_and_validates_sampling_controls(
+    ablation_plan, tmp_path
+):
+    path = temporary_manifest(
+        ablation_plan,
+        tmp_path,
+        lambda data: data["model"].update(alias="gpt-4", provider="LocalAI", seed=1),
+    )
+    with pytest.raises(ValidationError, match="CopilotSDK"):
+        build_campaign_plan(path, model_alias="copilot-gpt-5.3-codex")
+
+
+def test_materialize_model_override_cli_does_not_launch_or_initialize(
+    ablation_plan, tmp_path, monkeypatch
+):
+    initialize = Mock(side_effect=AssertionError("Must not create a ledger."))
+    run = Mock(side_effect=AssertionError("Must not execute experiments."))
+    monkeypatch.setattr(campaign_runner, "initialize_ledger", initialize)
+    monkeypatch.setattr(campaign_runner, "run_campaign", run)
+    assert (
+        campaign_runner.main(
+            [
+                "materialize",
+                "--config",
+                ablation_plan.manifest_path,
+                "--study",
+                "planning-ablation",
+                "--output",
+                str(tmp_path),
+                "--model",
+                "copilot-claude-sonnet-5.5",
+            ]
+        )
+        == 0
+    )
+    payload = yaml.safe_load(next(tmp_path.glob("*.yaml")).read_text(encoding="utf-8"))
+    assert payload["model"]["alias"] == "copilot-claude-sonnet-5.5"
+    assert payload["status"] == "blocked"
+    initialize.assert_not_called()
+    run.assert_not_called()
+
+
+def test_authored_experiments_control_parameters_and_are_frozen(referenced_campaign):
+    plan = build_campaign_plan(referenced_campaign)
+    assert len(plan.jobs) == 3
+    job = plan.jobs[0]
+    path = Path(job.experiment_config)
+    assert resolve_execution_config(plan, path).id == job.id
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data["condition"]["strictness"] = 0.65
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="Frozen input changed"):
+        resolve_execution_config(plan, path)
+    with pytest.raises(ValueError, match="Frozen campaign input"):
+        verify_plan_inputs(plan)
+    updated = build_campaign_plan(referenced_campaign)
+    selected = resolve_execution_config(updated, path)
+    assert selected.runtime.judging.strictness == 0.65
+    assert updated.plan_sha256 != plan.plan_sha256
+
+
+@pytest.mark.parametrize("change", ["missing", "duplicate", "incomplete", "expanded"])
+def test_referenced_campaign_rejects_invalid_lists(referenced_campaign, change):
+    data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
+    study = data["studies"][0]
+    if change == "missing":
+        study["experiments"][0] = "missing.yaml"
+    elif change == "duplicate":
+        study["experiments"].append(study["experiments"][0])
+    elif change == "incomplete":
+        study["experiments"].pop()
+    else:
+        study["conditions"] = [
+            yaml.safe_load(Path(reference).read_text(encoding="utf-8"))["condition"]
+            for reference in study["experiments"]
+        ]
+    referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises((ValueError, FileNotFoundError)):
+        build_campaign_plan(referenced_campaign)
+
+
+def test_materialization_cannot_overwrite_authored_yaml(referenced_campaign):
+    plan = build_campaign_plan(referenced_campaign)
+    path = Path(plan.jobs[0].experiment_config)
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="must not overwrite authored"):
+        materialize_study(plan, "planning-ablation", path.parent)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.skipif(campaign_runner.os.name != "nt", reason="Windows path casing")
+def test_authored_experiment_selection_accepts_windows_path_casing(referenced_campaign):
+    plan = build_campaign_plan(referenced_campaign)
+    job = plan.jobs[0]
+    assert (
+        resolve_execution_config(plan, Path(job.experiment_config.swapcase())).id
+        == job.id
+    )
+
+
+def test_explicit_repetitions_are_not_implicitly_expanded(referenced_campaign):
+    data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
+    references = data["studies"][0]["experiments"]
+    for reference in list(references):
+        path = Path(reference)
+        experiment = yaml.safe_load(path.read_text(encoding="utf-8"))
+        experiment["repetition"] = 2
+        target = path.with_name("repeat-" + path.name)
+        target.write_text(yaml.safe_dump(experiment), encoding="utf-8")
+        references.append(str(target))
+    referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
+    plan = build_campaign_plan(referenced_campaign)
+    assert len(plan.jobs) == 6
+    output = referenced_campaign.parent / "snapshots"
+    materialize_study(plan, "planning-ablation", output)
+    assert len(list(output.glob("*-r01-*.yaml"))) == 3
+    assert len(list(output.glob("*-r02-*.yaml"))) == 3

@@ -7,16 +7,27 @@ import random
 import re
 import subprocess
 from collections import Counter
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import yaml
 from pydantic import Field
 
 from src.evaluation.metrics.structural import canonical_hash
 from src.evaluation.structural_analysis import StructuralAnalysisConfig
-from src.models.study_campaign import StudyCampaign, StudyModel, SubjectBinding
+from src.experiments.repository_prepare import validate_worktree
+from src.models.study_campaign import (
+    CohortSpec,
+    PlanningMode,
+    StudyCampaign,
+    StudyCondition,
+    StudyExperimentConfig,
+    StudyModel,
+    StudySpec,
+    SubjectBinding,
+)
 from src.models.swe_config import SweMcpConfig
 
 WORKSPACE = Path(__file__).resolve().parents[2]
@@ -35,10 +46,16 @@ class CampaignJob(StudyModel):
     variant: str
     condition: str
     worker: str
+    planning_mode: PlanningMode | None = None
+    experiment_config: str | None = None
+    task_config: str | None = None
     block_key: str
     subject_id: str | None
     issue_url: str | None
     repo_path: str | None
+    source_repo_path: str | None = None
+    repository_url: str | None = None
+    repository_branch: str | None = None
     repository_key: str | None = None
     base_commit: str | None
     structural_config: str | None
@@ -246,7 +263,89 @@ def _pin_tree(inputs: dict[str, str], root: Path) -> list[str]:
     return [str(path.resolve()) for path in paths]
 
 
-def build_campaign_plan(manifest: Path) -> CampaignPlan:
+@dataclass
+class _StudyTask:
+    slot: str
+    set_index: int
+    binding: SubjectBinding
+    source_runs: list[str] = field(default_factory=list)
+    config_error: str | None = None
+    task_config: Path | None = None
+    experiments: list[tuple[Path, StudyExperimentConfig]] = field(default_factory=list)
+
+
+def _referenced_tasks(
+    study: StudySpec,
+    cohort: CohortSpec,
+    manifest: Path,
+    pin: Callable[[str], Path],
+) -> list[_StudyTask]:
+    if cohort.import_planned_rq or cohort.bindings:
+        raise ValueError(
+            "Referenced experiments own their task bindings; do not also import or override cohort tasks."
+        )
+    slots = {
+        f"set{group:02d}-task{task:02d}": group
+        for group in range(1, cohort.sets + 1)
+        for task in range(1, cohort.tasks_per_set + 1)
+    }
+    tasks: dict[str, _StudyTask] = {}
+    seen: set[Path] = set()
+    conditions: dict[str, tuple[str, PlanningMode | None]] = {}
+    for reference in study.experiments:
+        path = pin(str(_resolve(manifest.parent, reference)))
+        if path in seen:
+            raise ValueError("Experiment references resolve to the same YAML.")
+        seen.add(path)
+        experiment = StudyExperimentConfig.model_validate(
+            yaml.safe_load(path.read_text(encoding="utf-8"))
+        )
+        if experiment.slot not in slots:
+            raise ValueError("Experiment references an unknown cohort slot.")
+        task_path = pin(str(_resolve(path.parent, experiment.task_config)))
+        binding = SubjectBinding.model_validate(
+            yaml.safe_load(task_path.read_text(encoding="utf-8"))
+        )
+        task = tasks.setdefault(
+            experiment.slot,
+            _StudyTask(
+                experiment.slot, slots[experiment.slot], binding, task_config=task_path
+            ),
+        )
+        if task.task_config != task_path:
+            raise ValueError(
+                "Conditions in one task slot must reference the same task YAML."
+            )
+        condition = experiment.condition
+        meaning = (condition.worker, condition.planning_mode)
+        if conditions.setdefault(condition.id, meaning) != meaning:
+            raise ValueError(
+                "A study condition must retain the same worker and planning mode."
+            )
+        task.experiments.append((path, experiment))
+    anchors = [
+        (task.binding.subject_id, task.binding.issue_url) for task in tasks.values()
+    ]
+    if len(anchors) != len(set(anchors)):
+        raise ValueError("Duplicate tasks must use repetitions, not multiple slots.")
+    for task in tasks.values():
+        blocks: dict[tuple[int, str], list[StudyExperimentConfig]] = {}
+        for _, experiment in task.experiments:
+            blocks.setdefault((experiment.repetition, experiment.variant), []).append(
+                experiment
+            )
+        for experiments in blocks.values():
+            data = study.model_dump(exclude={"experiments"})
+            data["conditions"] = [
+                experiment.condition.model_dump() for experiment in experiments
+            ]
+            StudySpec.model_validate(data)
+    return list(tasks.values())
+
+
+def build_campaign_plan(
+    manifest: Path, *, model_alias: str | None = None
+) -> CampaignPlan:
     manifest = manifest.resolve()
     campaign = StudyCampaign.model_validate(
         yaml.safe_load(manifest.read_text(encoding="utf-8"))
@@ -268,6 +367,17 @@ def build_campaign_plan(manifest: Path) -> CampaignPlan:
             "The worker currently requires the application-root available_models.yaml."
         )
     models = yaml.safe_load(pin(campaign.available_models).read_text(encoding="utf-8"))
+    if model_alias is not None:
+        overrides = [item for item in models if item["model_name"] == model_alias]
+        if len(overrides) != 1:
+            raise ValueError(
+                "Model override must match exactly one available-model entry."
+            )
+        profile = campaign.model.model_dump()
+        profile.update(alias=model_alias, provider=overrides[0]["provider"])
+        data = campaign.model_dump()
+        data["model"] = profile
+        campaign = StudyCampaign.model_validate(data)
     matches = [item for item in models if item["model_name"] == campaign.model.alias]
     if len(matches) != 1 or matches[0]["provider"] != campaign.model.provider:
         raise ValueError(
@@ -332,7 +442,7 @@ def build_campaign_plan(manifest: Path) -> CampaignPlan:
             values.update(override.model_dump(exclude_unset=True) if override else {})
             binding = SubjectBinding.model_validate(values)
             resolved.append(
-                (
+                _StudyTask(
                     slot,
                     group,
                     binding,
@@ -341,9 +451,9 @@ def build_campaign_plan(manifest: Path) -> CampaignPlan:
                 )
             )
         anchors = [
-            (binding.subject_id, binding.issue_url)
-            for _, _, binding, _, _ in resolved
-            if binding.subject_id and binding.issue_url
+            (task.binding.subject_id, task.binding.issue_url)
+            for task in resolved
+            if task.binding.subject_id and task.binding.issue_url
         ]
         if len(anchors) != len(set(anchors)):
             raise ValueError(
@@ -353,11 +463,43 @@ def build_campaign_plan(manifest: Path) -> CampaignPlan:
 
     jobs = []
     pairs = []
+    if campaign.repositories:
+        preparation_record = _resolve(
+            root, campaign.execution.artifact_root
+        ) / "repository-preparation.json"
+        if preparation_record.is_file():
+            pin(str(preparation_record))
+    referenced_paths: set[Path] = set()
     for study in campaign.studies:
         cohort = campaign.cohorts[study.cohort]
-        for slot, set_index, binding, source_runs, config_error in cohorts[
-            study.cohort
-        ]:
+        tasks = (
+            _referenced_tasks(study, cohort, manifest, pin)
+            if study.experiments
+            else cohorts[study.cohort]
+        )
+        for task in tasks:
+            slot, set_index, binding = task.slot, task.set_index, task.binding
+            source_runs, config_error = task.source_runs, task.config_error
+            blocks: dict[tuple[int, str], list[tuple[StudyCondition, Path | None]]] = {}
+            if study.experiments:
+                for path, experiment in task.experiments:
+                    if path in referenced_paths:
+                        raise ValueError(
+                            "An experiment YAML cannot be referenced by multiple studies."
+                        )
+                    referenced_paths.add(path)
+                    blocks.setdefault(
+                        (experiment.repetition, experiment.variant), []
+                    ).append((experiment.condition, path))
+            else:
+                blocks = {
+                    (repetition, variant): [
+                        (condition, None) for condition in study.conditions
+                    ]
+                    for repetition in range(1, study.repetitions + 1)
+                    for variant in study.variants
+                }
+            variants = {variant for _, variant in blocks}
             subject = subjects.get(binding.subject_id or "")
             common = []
             if config_error:
@@ -391,6 +533,33 @@ def build_campaign_plan(manifest: Path) -> CampaignPlan:
             if not base or not re.fullmatch(r"[a-fA-F0-9]{40}", base):
                 common.append("Missing pinned 40-character base commit.")
             repo = _resolve(root, binding.repo_path) if binding.repo_path else None
+            source_repo = None
+            repository_url = None
+            repository_branch = None
+            if campaign.repositories and subject:
+                owner, name = subject["repo_owner"], subject["repo_name"]
+                if not all(
+                    re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value)
+                    for value in (owner, name)
+                ):
+                    raise ValueError("Registered repository owner/name is not path-safe.")
+                repository_url = f"https://github.com/{owner}/{name}.git"
+                source_repo = repo or (
+                    _resolve(root, campaign.repositories.root) / owner / name
+                )
+                repo = None
+                if base and re.fullmatch(r"[a-fA-F0-9]{40}", base):
+                    identity = canonical_hash([repository_url, base.lower()])[:16]
+                    repository_branch = f"study/{campaign.campaign_id}/{identity}"
+                    repo = (
+                        _resolve(root, campaign.repositories.worktree_root)
+                        / campaign.campaign_id
+                        / identity
+                    )
+                if not preparation_record.is_file():
+                    common.append(
+                        "Repository preparation record is missing; run study prepare-repositories."
+                    )
             repository_key = str(repo) if repo else None
             if repo is None or not repo.is_dir():
                 common.append("Local repository path is missing or unavailable.")
@@ -405,6 +574,16 @@ def build_campaign_plan(manifest: Path) -> CampaignPlan:
                         "Pinned commit is unavailable in the local repository."
                     )
                 else:
+                    if repository_branch and campaign.repositories is not None:
+                        try:
+                            validate_worktree(
+                                repo,
+                                base,
+                                repository_branch,
+                                campaign.repositories.git_timeout_seconds,
+                            )
+                        except (OSError, RuntimeError, ValueError) as error:
+                            common.append(f"Invalid prepared repository worktree: {error}")
                     git_directory = subprocess.check_output(
                         ["git", "-C", str(repo), "rev-parse", "--git-common-dir"],
                         text=True,
@@ -436,12 +615,16 @@ def build_campaign_plan(manifest: Path) -> CampaignPlan:
                 )
                 if cutoff.tzinfo is None or cutoff.utcoffset() is None:
                     raise ValueError("Issue context cutoff must include a timezone.")
-            elif campaign.mode == "confirmatory":
+            elif campaign.mode == "confirmatory" or any(
+                condition.planning_mode is not None
+                for entries in blocks.values()
+                for condition, _ in entries
+            ):
                 common.append(
-                    "Confirmatory blocks require a historical evidence cutoff."
+                    "Confirmatory or planning-ablation blocks require a historical evidence cutoff."
                 )
             prompts = {}
-            if any(variant != "original" for variant in study.variants):
+            if any(variant != "original" for variant in variants):
                 if not binding.paraphrases_file:
                     common.append("Missing human-authored paraphrase file.")
                 else:
@@ -449,7 +632,7 @@ def build_campaign_plan(manifest: Path) -> CampaignPlan:
                         prompts = json.loads(
                             pin(binding.paraphrases_file).read_text(encoding="utf-8")
                         )
-                        expected = set(study.variants) - {"original"}
+                        expected = variants - {"original"}
                         if (
                             not isinstance(prompts, dict)
                             or set(prompts) != expected
@@ -464,70 +647,79 @@ def build_campaign_plan(manifest: Path) -> CampaignPlan:
                     except (OSError, ValueError) as error:
                         common.append(f"Invalid paraphrase file: {error}")
                         prompts = {}
-            for repetition in range(1, study.repetitions + 1):
-                for variant in study.variants:
-                    block = (
-                        f"{study.id}.{study.cohort}.{slot}.r{repetition:02d}.{variant}"
+            for (repetition, variant), entries in blocks.items():
+                block = f"{study.id}.{study.cohort}.{slot}.r{repetition:02d}.{variant}"
+                conditions = list(entries)
+                seed = canonical_hash([campaign.execution.order_seed, block])
+                random.Random(int(seed, 16)).shuffle(conditions)
+                block_jobs = []
+                for condition, experiment_path in conditions:
+                    resolved_runtime = runtime.model_copy(deep=True)
+                    if condition.strictness is not None:
+                        resolved_runtime.judging.strictness = condition.strictness
+                    blockers = list(common)
+                    if condition.worker != "mcp_supervised":
+                        blockers.append(
+                            "Prompt-only issue execution is not implemented; the reproducibility scaffold is not a valid worker."
+                        )
+                    if condition.planning_mode is not None:
+                        blockers.append(
+                            f"Planning-ablation mode '{condition.planning_mode}' is not implemented or qualified."
+                        )
+                    job = CampaignJob(
+                        id=f"{campaign.campaign_id}.{block}.{condition.id}",
+                        study=study.id,
+                        rq=study.rq,
+                        cohort=study.cohort,
+                        slot=slot,
+                        set_index=set_index,
+                        repetition=repetition,
+                        variant=variant,
+                        condition=condition.id,
+                        worker=condition.worker,
+                        planning_mode=condition.planning_mode,
+                        experiment_config=str(experiment_path)
+                        if experiment_path
+                        else None,
+                        task_config=str(task.task_config) if task.task_config else None,
+                        block_key=block,
+                        subject_id=binding.subject_id,
+                        issue_url=issue_url,
+                        repo_path=str(repo) if repo else None,
+                        source_repo_path=str(source_repo) if source_repo else None,
+                        repository_url=repository_url,
+                        repository_branch=repository_branch,
+                        repository_key=repository_key,
+                        base_commit=base,
+                        structural_config=str(structural) if structural else None,
+                        prompt=prompts.get(variant),
+                        issue_context_cutoff=binding.issue_context_cutoff,
+                        proposal_source_runs=source_runs,
+                        blockers=blockers,
+                        runtime=resolved_runtime,
                     )
-                    conditions = list(study.conditions)
-                    seed = canonical_hash([campaign.execution.order_seed, block])
-                    random.Random(int(seed, 16)).shuffle(conditions)
-                    block_jobs = []
-                    for condition in conditions:
-                        resolved_runtime = runtime.model_copy(deep=True)
-                        if condition.strictness is not None:
-                            resolved_runtime.judging.strictness = condition.strictness
-                        blockers = list(common)
-                        if condition.worker != "mcp_supervised":
-                            blockers.append(
-                                "Prompt-only issue execution is not implemented; the reproducibility scaffold is not a valid worker."
+                    block_jobs.append(job)
+                if campaign.execution.require_complete_blocks and any(
+                    job.blockers for job in block_jobs
+                ):
+                    for job in block_jobs:
+                        if not job.blockers:
+                            job.blockers.append(
+                                "A matched condition in this block is blocked."
                             )
-                        job = CampaignJob(
-                            id=f"{campaign.campaign_id}.{block}.{condition.id}",
+                by_condition = {job.condition: job.id for job in block_jobs}
+                jobs.extend(block_jobs)
+                for comparison in study.comparisons:
+                    pairs.append(
+                        CampaignPair(
+                            id=f"{campaign.campaign_id}.{block}.{comparison.id}",
                             study=study.id,
-                            rq=study.rq,
-                            cohort=study.cohort,
-                            slot=slot,
-                            set_index=set_index,
-                            repetition=repetition,
-                            variant=variant,
-                            condition=condition.id,
-                            worker=condition.worker,
+                            comparison=comparison.id,
                             block_key=block,
-                            subject_id=binding.subject_id,
-                            issue_url=issue_url,
-                            repo_path=str(repo) if repo else None,
-                            repository_key=repository_key,
-                            base_commit=base,
-                            structural_config=str(structural) if structural else None,
-                            prompt=prompts.get(variant),
-                            issue_context_cutoff=binding.issue_context_cutoff,
-                            proposal_source_runs=source_runs,
-                            blockers=blockers,
-                            runtime=resolved_runtime,
+                            control_job=by_condition[comparison.control],
+                            treatment_job=by_condition[comparison.treatment],
                         )
-                        block_jobs.append(job)
-                    if campaign.execution.require_complete_blocks and any(
-                        job.blockers for job in block_jobs
-                    ):
-                        for job in block_jobs:
-                            if not job.blockers:
-                                job.blockers.append(
-                                    "A matched condition in this block is blocked."
-                                )
-                    by_condition = {job.condition: job.id for job in block_jobs}
-                    jobs.extend(block_jobs)
-                    for comparison in study.comparisons:
-                        pairs.append(
-                            CampaignPair(
-                                id=f"{campaign.campaign_id}.{block}.{comparison.id}",
-                                study=study.id,
-                                comparison=comparison.id,
-                                block_key=block,
-                                control_job=by_condition[comparison.control],
-                                treatment_job=by_condition[comparison.treatment],
-                            )
-                        )
+                    )
     plan = CampaignPlan(
         campaign=campaign,
         manifest_path=str(manifest),

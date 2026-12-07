@@ -308,6 +308,33 @@ Prepare and inspect a frozen ledger **without executing experiments**:
 python -m src.main study plan --config experiments\campaign.yaml --export out\studies\exploratory-v1\exports
 python -m src.main study status --ledger out\studies\exploratory-v1\ledger.sqlite
 ```
+under the campaign artifact root at task transitions and about every ten seconds.
+The final JSON stdout and `study status` include a `progress` object and
+`progress_path`. It reports processed/total, completed, failed, blocked, current
+task/stage, elapsed seconds, remaining tasks, and an estimated remaining duration.
+Blocked tasks count as processed, not completed executions. ETA uses measured
+completed-execution durations and configured parallel slots; it excludes future
+retries and assumes comparable tasks without repository contention. It is
+unavailable before timing samples exist or when an active execution exceeds
+the observed mean. A paused queue has no predicted completion timestamp.
+For `--max-trials`, progress describes the whole campaign queue, not just that
+dispatch's limit. Progress is execution accounting, not patch correctness.
+
+Watch a progress snapshot or an aggregate diagnostic summary every five minutes:
+
+```powershell
+python -m src.experiments.execution_watch --source out\studies\sonnet-grounded-full10-20261130\summary.json --interval-minutes 5 --report out\studies\sonnet-grounded-full10-20261130\watch-report.md
+```
+
+Set `--interval-minutes` to any finite positive number; `--once` prints a single
+report. Reports include counts, changes since the previous report, the current
+task/stage, elapsed time, ETA and its basis, and stale-heartbeat warnings.
+Aggregate summaries additionally provide per-task generated build/test gates,
+model judgements, recorded SDK counts, blockers and errors when available.
+The optional Markdown file contains the latest report; stdout retains periodic
+reports. The watcher exits after observing completion at a scheduled snapshot.
+It never retries, stops, or modifies experiment execution. Windows reads request
+delete sharing and close snapshots before parsing to minimize publisher contention.
 
 The supplied campaign is **exploratory and entirely blocked**, not ready to run.
 It imports 20 proposed main tasks and six legacy tasks; the remaining slots are

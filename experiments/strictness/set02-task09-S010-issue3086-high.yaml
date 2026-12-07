@@ -13,7 +13,7 @@ issue_url: https://github.com/App-vNext/Polly/issues/3086
 condition: high
 worker: mcp_supervised
 strictness: 0.8
-runtime_sha256: 5b48a066d1a372ab87301c32ba912b90af43958a7f423acac20fc804dda75b59
+runtime_sha256: 67cbe416bc3c63c2c4ed0d8b997498c068cb439f94a168bfb9e72c0cdc9ee232
 status: blocked
 blockers:
 - AI-tool use approval has not been recorded.

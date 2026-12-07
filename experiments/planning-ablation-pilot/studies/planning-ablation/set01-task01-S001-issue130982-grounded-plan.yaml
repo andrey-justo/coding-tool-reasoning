@@ -1,0 +1,10 @@
+schema_version: 1
+slot: set01-task01
+task_config: ..\..\..\configured\S001-130982.yaml
+repetition: 1
+variant: original
+condition:
+  id: grounded-plan
+  worker: mcp_supervised
+  planning_mode: grounded
+  strictness: 0.5

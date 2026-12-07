@@ -35,8 +35,11 @@ from src.experiments.campaign_plan import (
     build_campaign_plan,
     verify_plan_inputs,
 )
+from src.experiments.execution_progress import ProgressTask, estimate_execution_progress
+from src.experiments.repository_prepare import prepare_repository, validate_worktree
 from src.models.structural_metrics import StructuralComparison
 from src.models.study_campaign import StudyExecutionConfig, StudyModel
+from src.service.evidence_io import replace_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -305,9 +308,18 @@ def execute_trial(
     execution_id: str,
     stop: threading.Event,
 ) -> WorkerResult:
-    if job.worker != "mcp_supervised" or job.blockers:
+    if job.worker != "mcp_supervised" or job.planning_mode is not None or job.blockers:
         raise ValueError("Cannot execute an unsupported or blocked condition.")
     verify_plan_inputs(plan)
+    if plan.campaign.repositories:
+        if not job.repo_path or not job.base_commit or not job.repository_branch:
+            raise ValueError("The prepared experiment worktree identity is incomplete.")
+        validate_worktree(
+            Path(job.repo_path),
+            job.base_commit,
+            job.repository_branch,
+            plan.campaign.repositories.git_timeout_seconds,
+        )
     artifact_dir.mkdir(parents=True, exist_ok=False)
     runtime_path = artifact_dir / "swe_mcp_config.yaml"
     runtime_path.write_text(
@@ -348,6 +360,8 @@ def execute_trial(
         str(runtime_path),
         "--structural-analysis-config",
         str(structural_copy),
+        "--measurement-mode",
+        "required",
         "--execution-id",
         execution_id,
         "--verification-timeout-seconds",
@@ -480,6 +494,27 @@ def run_campaign(
         repositories = set()
         started = 0
 
+        def publish_progress() -> None:
+            progress = _campaign_progress(connection, plan)
+            progress_path = Path(plan.artifact_root) / "progress.json"
+            progress_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(
+                progress_path,
+                json.dumps(progress, indent=2) + "\n",
+            )
+            eta = progress["eta_seconds"]
+            eta_text = f"{eta:.0f}s" if eta is not None else "unavailable"
+            current = ", ".join(
+                task["task_id"] for task in progress["current_tasks"]
+            ) or "none"
+            print(
+                f"Progress: {progress['processed_tasks']}/{progress['total_tasks']} processed; "
+                f"completed={progress['completed_tasks']}, failed={progress['failed_tasks']}, "
+                f"blocked={progress['blocked_tasks']}; current={current}; "
+                f"elapsed={progress['elapsed_seconds']:.0f}s; ETA={eta_text}",
+                file=sys.stderr, flush=True,
+            )
+
         def finish(future) -> None:
             row, directory = active.pop(future)
             job = CampaignJob.model_validate_json(row["spec"])
@@ -538,6 +573,7 @@ def run_campaign(
                     (status, result, job.id),
                 )
 
+        publish_progress()
         with ThreadPoolExecutor(
             max_workers=plan.campaign.execution.max_parallel_trials
         ) as pool:
@@ -594,10 +630,12 @@ def run_campaign(
                             )
                         ] = (selected, directory)
                         started += 1
+                        publish_progress()
                     if active:
-                        done, _ = wait(active, return_when=FIRST_COMPLETED)
+                        done, _ = wait(active, timeout=10, return_when=FIRST_COMPLETED)
                         for future in done:
                             finish(future)
+                        publish_progress()
             except (KeyboardInterrupt, WorkerCleanupError):
                 stop.set()
                 for future in list(active):
@@ -605,6 +643,7 @@ def run_campaign(
                 raise
             finally:
                 stop.set()
+                publish_progress()
     summary = campaign_status(ledger)
     summary["last_dispatch"] = {
         "started": started,
@@ -636,7 +675,34 @@ def campaign_status(ledger: Path) -> dict:
     with closing(_connect(ledger)) as connection:
         plan = load_plan(connection)
         rows = list(connection.execute("SELECT id,status,result,attempts FROM jobs"))
-    return _summarize(plan, rows)
+        progress = _campaign_progress(connection, plan)
+    summary = _summarize(plan, rows)
+    summary["progress"] = progress
+    summary["progress_path"] = str(Path(plan.artifact_root) / "progress.json")
+    return summary
+
+
+def _campaign_progress(connection: sqlite3.Connection, plan: CampaignPlan) -> dict:
+    rows = connection.execute(
+        "SELECT j.id,j.status,a.started_at,a.finished_at FROM jobs j "
+        "LEFT JOIN attempts a ON a.job_id=j.id AND a.number=j.attempts "
+        "ORDER BY j.position"
+    )
+    return estimate_execution_progress(
+        [
+            ProgressTask(
+                task_id=row["id"],
+                status=row["status"],
+                stage="execution",
+                started_at=datetime.fromisoformat(row["started_at"])
+                if row["started_at"] else None,
+                finished_at=datetime.fromisoformat(row["finished_at"])
+                if row["finished_at"] else None,
+            )
+            for row in rows
+        ],
+        parallelism=plan.campaign.execution.max_parallel_trials,
+    )
 
 
 def _summarize(plan: CampaignPlan, rows: list) -> dict:
@@ -714,7 +780,7 @@ def _atomic_write(path: Path, content: str) -> None:
         temporary = Path(stream.name)
         stream.write(content)
     try:
-        temporary.replace(path)
+        replace_atomic(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -722,8 +788,14 @@ def _atomic_write(path: Path, content: str) -> None:
 def _execution_definition(
     plan: CampaignPlan, job: CampaignJob, directory: Path
 ) -> StudyExecutionConfig:
-    task_config = None
-    if job.proposal_source_runs and plan.campaign.planned_runs_registry:
+    task_config = (
+        os.path.relpath(job.task_config, directory) if job.task_config else None
+    )
+    if (
+        not task_config
+        and job.proposal_source_runs
+        and plan.campaign.planned_runs_registry
+    ):
         root = (
             Path(plan.manifest_path).parent
             / plan.campaign.config_root.replace("\\", "/")
@@ -744,6 +816,11 @@ def _execution_definition(
     return StudyExecutionConfig(
         campaign_config=os.path.relpath(plan.manifest_path, directory),
         task_config=task_config,
+        experiment_config=(
+            os.path.relpath(job.experiment_config, directory)
+            if job.experiment_config
+            else None
+        ),
         job_id=job.id,
         study=job.study,
         cohort=job.cohort,
@@ -755,6 +832,8 @@ def _execution_definition(
         issue_url=job.issue_url,
         condition=job.condition,
         worker=job.worker,
+        planning_mode=job.planning_mode,
+        model=plan.campaign.model,
         strictness=job.runtime.judging.strictness,
         runtime_sha256=canonical_hash(job.runtime.model_dump(mode="json")),
         status="blocked" if job.blockers else "planned",
@@ -777,12 +856,27 @@ def _execution_filename(plan: CampaignPlan, job: CampaignJob) -> str:
         parts.append(f"issue{issue[1]}")
     elif job.subject_id:
         parts.append("unassigned")
-    if study.repetitions > 1:
+    study_jobs = [candidate for candidate in plan.jobs if candidate.study == job.study]
+    if study.repetitions > 1 or any(
+        candidate.repetition > 1 for candidate in study_jobs
+    ):
         parts.append(f"r{job.repetition:02d}")
-    if len(study.variants) > 1 or job.variant != "original":
+    if (
+        len(study.variants) > 1
+        or len({candidate.variant for candidate in study_jobs}) > 1
+        or job.variant != "original"
+    ):
         parts.append(job.variant)
     parts.append(job.condition)
     return "-".join(parts) + ".yaml"
+
+
+def _execution_matches(
+    definition: StudyExecutionConfig, expected: StudyExecutionConfig
+) -> bool:
+    if definition.model is None and expected.planning_mode is None:
+        expected = expected.model_copy(update={"model": None})
+    return definition == expected
 
 
 def materialize_study(plan: CampaignPlan, study: str, output: Path) -> Path:
@@ -791,6 +885,13 @@ def materialize_study(plan: CampaignPlan, study: str, output: Path) -> Path:
     if not jobs:
         raise ValueError(f"Study has no declared executions: {study}")
     output = output.resolve()
+    if any(
+        job.experiment_config and Path(job.experiment_config).parent == output
+        for job in plan.jobs
+    ):
+        raise ValueError(
+            "Materialized output must not overwrite authored experiment YAMLs."
+        )
     definitions = {
         _execution_filename(plan, job): _execution_definition(plan, job, output)
         for job in jobs
@@ -810,7 +911,10 @@ def materialize_study(plan: CampaignPlan, study: str, output: Path) -> Path:
         existing = StudyExecutionConfig.model_validate(
             yaml.safe_load((output / filename).read_text(encoding="utf-8"))
         )
-        if existing != definitions[destination] or (output / destination).exists():
+        if (
+            not _execution_matches(existing, definitions[destination])
+            or (output / destination).exists()
+        ):
             raise ValueError(
                 f"Cannot safely rename existing execution configuration: {filename}"
             )
@@ -834,6 +938,9 @@ def materialize_study(plan: CampaignPlan, study: str, output: Path) -> Path:
                 "subject_id",
                 "issue_url",
                 "condition",
+                "planning_mode",
+                "model",
+                "provider",
                 "strictness",
                 "status",
                 "experiment_config",
@@ -843,7 +950,15 @@ def materialize_study(plan: CampaignPlan, study: str, output: Path) -> Path:
         for job, (filename, definition) in zip(jobs, definitions.items(), strict=True):
             _atomic_write(
                 output / filename,
-                yaml.safe_dump(definition.model_dump(mode="json"), sort_keys=False),
+                yaml.safe_dump(
+                    definition.model_dump(
+                        mode="json",
+                        exclude={"planning_mode"}
+                        if definition.planning_mode is None
+                        else set(),
+                    ),
+                    sort_keys=False,
+                ),
             )
             writer.writerow(
                 {
@@ -854,6 +969,9 @@ def materialize_study(plan: CampaignPlan, study: str, output: Path) -> Path:
                     "subject_id": job.subject_id,
                     "issue_url": job.issue_url,
                     "condition": job.condition,
+                    "planning_mode": job.planning_mode,
+                    "model": plan.campaign.model.alias,
+                    "provider": plan.campaign.model.provider,
                     "strictness": definition.strictness,
                     "status": definition.status,
                     "experiment_config": filename,
@@ -866,6 +984,19 @@ def materialize_study(plan: CampaignPlan, study: str, output: Path) -> Path:
 
 def resolve_execution_config(plan: CampaignPlan, configuration: Path) -> CampaignJob:
     configuration = configuration.resolve()
+    sources = [
+        (job, Path(job.experiment_config))
+        for job in plan.jobs
+        if job.experiment_config and Path(job.experiment_config) == configuration
+    ]
+    if sources:
+        if len(sources) != 1:
+            raise ValueError(
+                "Experiment configuration does not identify a unique trial."
+            )
+        job, source_path = sources[0]
+        _frozen_bytes(plan, source_path)
+        return job
     definition = StudyExecutionConfig.model_validate(
         yaml.safe_load(configuration.read_text(encoding="utf-8"))
     )
@@ -875,7 +1006,9 @@ def resolve_execution_config(plan: CampaignPlan, configuration: Path) -> Campaig
             "Execution configuration does not identify a trial in this frozen plan."
         )
     job = matches[0]
-    if definition != _execution_definition(plan, job, configuration.parent):
+    if not _execution_matches(
+        definition, _execution_definition(plan, job, configuration.parent)
+    ):
         raise ValueError(
             "Execution configuration no longer matches the frozen trial; regenerate it from the qualified campaign."
         )
@@ -895,11 +1028,15 @@ def export_campaign(ledger: Path, output: Path) -> None:
                 "SELECT * FROM attempts ORDER BY job_id,number"
             )
         ]
+        progress = _campaign_progress(connection, plan)
     output.mkdir(parents=True, exist_ok=True)
     _atomic_write(output / "plan.json", plan.model_dump_json(indent=2))
+    summary = _summarize(plan, list(rows.values()))
+    summary["progress"] = progress
+    summary["progress_path"] = str(Path(plan.artifact_root) / "progress.json")
     _atomic_write(
         output / "summary.json",
-        json.dumps(_summarize(plan, list(rows.values())), indent=2),
+        json.dumps(summary, indent=2),
     )
     _atomic_write(output / "attempts.json", json.dumps(attempts, indent=2))
     with io.StringIO(newline="") as stream:
@@ -966,17 +1103,60 @@ def export_campaign(ledger: Path, output: Path) -> None:
         _atomic_write(output / "pairs.csv", stream.getvalue())
 
 
+def prepare_campaign_repositories(plan: CampaignPlan) -> dict:
+    verify_plan_inputs(plan)
+    configuration = plan.campaign.repositories
+    if configuration is None:
+        raise ValueError("Configure repositories.root and repositories.worktree_root first.")
+    tasks: dict[str, tuple[Path, Path, str, str, str]] = {}
+    for job in plan.jobs:
+        source, worktree = job.source_repo_path, job.repo_path
+        url, branch, base = job.repository_url, job.repository_branch, job.base_commit
+        if not source or not worktree or not url or not branch or not base:
+            raise ValueError(
+                f"Cannot prepare {job.slot}: a valid registered repository and pinned "
+                "base_commit are required; latest-main fallback is not permitted."
+            )
+        tasks.setdefault(worktree, (Path(source), Path(worktree), url, base, branch))
+    prepared = [
+        prepare_repository(
+            *task,
+            configuration.git_timeout_seconds,
+        ).model_dump(mode="json")
+        for task in tasks.values()
+    ]
+    record = {
+        "campaign_id": plan.campaign.campaign_id,
+        "manifest_sha256": plan.inputs[plan.manifest_path],
+        "prepared_at": _now(),
+        "repositories": prepared,
+    }
+    output = Path(plan.artifact_root) / "repository-preparation.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(output, json.dumps(record, indent=2))
+    return record
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Configure, inspect and resume paired study campaigns."
     )
     commands = parser.add_subparsers(dest="action", required=True)
+    preparing = commands.add_parser(
+        "prepare-repositories",
+        help="Explicitly clone/fetch sources and create pinned experiment branch/worktrees.",
+    )
+    preparing.add_argument("--config", type=Path, required=True)
     planning = commands.add_parser(
         "plan", help="Validate and persist a plan without launching experiments."
     )
     planning.add_argument("--config", type=Path, required=True)
     planning.add_argument("--ledger", type=Path)
     planning.add_argument("--export", type=Path)
+    planning.add_argument(
+        "--model",
+        help="Override the campaign model with a registered alias before freezing the plan.",
+    )
     materializing = commands.add_parser(
         "materialize",
         help="Write one YAML per study execution and a CSV index, without running experiments.",
@@ -984,6 +1164,10 @@ def main(argv: list[str] | None = None) -> int:
     materializing.add_argument("--config", type=Path, required=True)
     materializing.add_argument("--study", required=True)
     materializing.add_argument("--output", type=Path, required=True)
+    materializing.add_argument(
+        "--model",
+        help="Override the campaign model with a registered alias in generated execution YAMLs.",
+    )
     running = commands.add_parser(
         "run", help="Explicitly execute eligible trials from an initialized ledger."
     )
@@ -993,7 +1177,7 @@ def main(argv: list[str] | None = None) -> int:
     running.add_argument(
         "--execution-config",
         type=Path,
-        help="Select only the trial described by a materialized execution YAML.",
+        help="Select a referenced experiment YAML or a materialized execution snapshot.",
     )
     status = commands.add_parser("status")
     status.add_argument("--ledger", type=Path, required=True)
@@ -1004,8 +1188,16 @@ def main(argv: list[str] | None = None) -> int:
     recovery.add_argument("--ledger", type=Path, required=True)
     recovery.add_argument("--acknowledge-workers-stopped", action="store_true")
     args = parser.parse_args(argv)
+    if args.action in {"plan", "materialize", "prepare-repositories"}:
+        plan = (
+            build_campaign_plan(args.config, model_alias=args.model)
+            if getattr(args, "model", None) is not None
+            else build_campaign_plan(args.config)
+        )
+    if args.action == "prepare-repositories":
+        print(json.dumps(prepare_campaign_repositories(plan), indent=2))
+        return 0
     if args.action == "materialize":
-        plan = build_campaign_plan(args.config)
         registry = materialize_study(plan, args.study, args.output)
         print(
             f"Materialized {sum(job.study == args.study for job in plan.jobs)} execution YAMLs; CSV index: {registry}"
@@ -1013,7 +1205,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     summary = None
     if args.action == "plan":
-        plan = build_campaign_plan(args.config)
         ledger = initialize_ledger(plan, args.ledger)
         if args.export:
             export_campaign(ledger, args.export)

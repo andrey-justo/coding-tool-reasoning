@@ -1,0 +1,10 @@
+schema_version: 1
+slot: set01-task03
+task_config: ..\..\..\configured\S003-3123.yaml
+repetition: 1
+variant: original
+condition:
+  id: no-plan
+  worker: mcp_supervised
+  planning_mode: "none"
+  strictness: 0.5

@@ -1,0 +1,83 @@
+schema_version: 1
+campaign_id: planning-ablation-pilot-codex-v1
+mode: exploratory
+config_root: ..\..
+subjects_registry: data\subjects\subject_data.csv
+planned_runs_registry: data\subjects\experiment_runs.csv
+available_models: available_models.yaml
+runtime_profile: swe_mcp_config.yaml
+repositories:
+  root: out\repositories
+  worktree_root: out\study-worktrees
+  git_timeout_seconds: 900
+model:
+  # Copilot supplies model responses; TRACE retains planning/tool/repair control.
+  alias: copilot-gpt-5.3-codex
+  provider: CopilotSDK
+execution:
+  artifact_root: out\studies\planning-ablation-pilot-codex-v1
+  ledger: out\studies\planning-ablation-pilot-codex-v1\ledger.sqlite
+  order_seed: 20261129
+  max_parallel_trials: 1
+  max_attempts_per_trial: 1
+  trial_timeout_seconds: 7200
+  verification_timeout_seconds: 2400
+  require_complete_blocks: true
+  repair:
+    repair_mode: tree
+    repair_concurrency: 1
+    repair_agent_max_seconds: 600
+    max_build_repair_attempts: 3
+    max_generation_concurrency: 1
+  verification:
+    project_type: auto
+    language_overrides: {}
+cohorts:
+  development:
+    sets: 1
+    tasks_per_set: 10
+studies:
+  - id: planning-ablation
+    rq: RQ2
+    cohort: development
+    experiments:
+      - studies\planning-ablation\set01-task01-S001-issue130982-no-plan.yaml
+      - studies\planning-ablation\set01-task01-S001-issue130982-generic-plan.yaml
+      - studies\planning-ablation\set01-task01-S001-issue130982-grounded-plan.yaml
+      - studies\planning-ablation\set01-task02-S002-issue67858-no-plan.yaml
+      - studies\planning-ablation\set01-task02-S002-issue67858-generic-plan.yaml
+      - studies\planning-ablation\set01-task02-S002-issue67858-grounded-plan.yaml
+      - studies\planning-ablation\set01-task03-S003-issue3123-no-plan.yaml
+      - studies\planning-ablation\set01-task03-S003-issue3123-generic-plan.yaml
+      - studies\planning-ablation\set01-task03-S003-issue3123-grounded-plan.yaml
+      - studies\planning-ablation\set01-task04-S004-issue2211-no-plan.yaml
+      - studies\planning-ablation\set01-task04-S004-issue2211-generic-plan.yaml
+      - studies\planning-ablation\set01-task04-S004-issue2211-grounded-plan.yaml
+      - studies\planning-ablation\set01-task05-S005-issue8349-no-plan.yaml
+      - studies\planning-ablation\set01-task05-S005-issue8349-generic-plan.yaml
+      - studies\planning-ablation\set01-task05-S005-issue8349-grounded-plan.yaml
+      - studies\planning-ablation\set01-task06-S011-issue306-no-plan.yaml
+      - studies\planning-ablation\set01-task06-S011-issue306-generic-plan.yaml
+      - studies\planning-ablation\set01-task06-S011-issue306-grounded-plan.yaml
+      - studies\planning-ablation\set01-task07-S012-issue1493-no-plan.yaml
+      - studies\planning-ablation\set01-task07-S012-issue1493-generic-plan.yaml
+      - studies\planning-ablation\set01-task07-S012-issue1493-grounded-plan.yaml
+      - studies\planning-ablation\set01-task08-S009-issue38032-no-plan.yaml
+      - studies\planning-ablation\set01-task08-S009-issue38032-generic-plan.yaml
+      - studies\planning-ablation\set01-task08-S009-issue38032-grounded-plan.yaml
+      - studies\planning-ablation\set01-task09-S010-issue3086-no-plan.yaml
+      - studies\planning-ablation\set01-task09-S010-issue3086-generic-plan.yaml
+      - studies\planning-ablation\set01-task09-S010-issue3086-grounded-plan.yaml
+      - studies\planning-ablation\set01-task10-S006-issue5323-no-plan.yaml
+      - studies\planning-ablation\set01-task10-S006-issue5323-generic-plan.yaml
+      - studies\planning-ablation\set01-task10-S006-issue5323-grounded-plan.yaml
+    comparisons:
+      - id: grounded-vs-no-plan
+        control: no-plan
+        treatment: grounded-plan
+      - id: grounded-vs-generic
+        control: generic-plan
+        treatment: grounded-plan
+      - id: generic-vs-no-plan
+        control: no-plan
+        treatment: generic-plan

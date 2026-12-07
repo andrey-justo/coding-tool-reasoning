@@ -1,0 +1,10 @@
+schema_version: 1
+slot: set01-task10
+task_config: ..\..\..\configured\S006-5323.yaml
+repetition: 1
+variant: original
+condition:
+  id: generic-plan
+  worker: mcp_supervised
+  planning_mode: generic
+  strictness: 0.5

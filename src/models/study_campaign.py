@@ -7,6 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from src.models.swe_config import ToolExecutionConfig, VerificationConfig
 
 Identifier = Annotated[str, Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$")]
+PlanningMode = Literal["none", "generic", "grounded"]
 
 
 class StudyModel(BaseModel):
@@ -45,6 +46,7 @@ class StudyExecutionConfig(StudyModel):
     schema_version: Literal[1] = 1
     campaign_config: str
     task_config: str | None
+    experiment_config: str | None = None
     job_id: str
     study: str
     cohort: str
@@ -56,12 +58,14 @@ class StudyExecutionConfig(StudyModel):
     issue_url: str | None
     condition: str
     worker: Literal["mcp_supervised", "baseline_prompt_only"]
+    planning_mode: PlanningMode | None = None
+    model: StudyModelProfile | None = None
     strictness: float = Field(ge=0, le=1)
     runtime_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     status: Literal["planned", "blocked"]
     blockers: list[str]
 
-    @field_validator("campaign_config", "task_config")
+    @field_validator("campaign_config", "task_config", "experiment_config")
     @classmethod
     def portable_reference(cls, value: str | None) -> str | None:
         return value.replace("\\", "/") if value is not None else None
@@ -89,13 +93,25 @@ class CohortSpec(StudyModel):
 class StudyCondition(StudyModel):
     id: Identifier
     worker: Literal["mcp_supervised", "baseline_prompt_only"]
+    planning_mode: PlanningMode | None = None
     strictness: float | None = Field(default=None, ge=0, le=1)
 
     @model_validator(mode="after")
     def meaningful_strictness(self) -> StudyCondition:
         if self.worker == "baseline_prompt_only" and self.strictness is not None:
             raise ValueError("Supervisor strictness is not a baseline parameter.")
+        if self.planning_mode is not None and self.worker != "mcp_supervised":
+            raise ValueError("Planning ablation requires the MCP issue worker.")
         return self
+
+
+class StudyExperimentConfig(StudyModel):
+    schema_version: Literal[1] = 1
+    slot: Identifier
+    task_config: str = Field(min_length=1)
+    repetition: int = Field(default=1, ge=1)
+    variant: Identifier = "original"
+    condition: StudyCondition
 
 
 class StudyComparison(StudyModel):
@@ -108,7 +124,8 @@ class StudySpec(StudyModel):
     id: Identifier
     rq: str = Field(min_length=1)
     cohort: Identifier
-    conditions: list[StudyCondition] = Field(min_length=2)
+    conditions: list[StudyCondition] = Field(default_factory=list)
+    experiments: list[str] = Field(default_factory=list)
     comparisons: list[StudyComparison] = Field(min_length=1)
     repetitions: int = Field(default=1, ge=1)
     variants: list[Identifier] = Field(
@@ -117,9 +134,29 @@ class StudySpec(StudyModel):
 
     @model_validator(mode="after")
     def valid_comparisons(self) -> StudySpec:
+        if self.experiments:
+            if (
+                self.conditions
+                or self.repetitions != 1
+                or self.variants != ["original"]
+            ):
+                raise ValueError(
+                    "Referenced experiments cannot be combined with campaign condition/variant expansion."
+                )
+            if len(self.experiments) != len(set(self.experiments)):
+                raise ValueError("Experiment references must be unique.")
+        elif len(self.conditions) < 2:
+            raise ValueError("A study requires conditions or referenced experiments.")
         conditions = [condition.id for condition in self.conditions]
         if len(conditions) != len(set(conditions)):
             raise ValueError("Study condition IDs must be unique.")
+        modes = [condition.planning_mode for condition in self.conditions]
+        if any(mode is not None for mode in modes) and (
+            None in modes or len(modes) != len(set(modes))
+        ):
+            raise ValueError(
+                "Planning ablation requires distinct explicit modes for every condition."
+            )
         if len(self.variants) != len(set(self.variants)):
             raise ValueError("Prompt variant IDs must be unique.")
         comparisons = [comparison.id for comparison in self.comparisons]
@@ -128,10 +165,10 @@ class StudySpec(StudyModel):
         used = set()
         pairs = set()
         for comparison in self.comparisons:
-            if comparison.control == comparison.treatment or not {
-                comparison.control,
-                comparison.treatment,
-            } <= set(conditions):
+            if comparison.control == comparison.treatment or (
+                not self.experiments
+                and not {comparison.control, comparison.treatment} <= set(conditions)
+            ):
                 raise ValueError(
                     "Comparisons must reference distinct declared conditions."
                 )
@@ -140,7 +177,7 @@ class StudySpec(StudyModel):
                 raise ValueError("The same condition comparison is declared twice.")
             pairs.add(pair)
             used.update(pair)
-        if used != set(conditions):
+        if not self.experiments and used != set(conditions):
             raise ValueError(
                 "Every condition must participate in a declared comparison."
             )
@@ -160,6 +197,12 @@ class CampaignExecution(StudyModel):
     verification: VerificationConfig = Field(default_factory=VerificationConfig)
 
 
+class RepositoryPreparationConfig(StudyModel):
+    root: str = Field(min_length=1)
+    worktree_root: str = Field(min_length=1)
+    git_timeout_seconds: int = Field(default=900, ge=1, le=7200)
+
+
 class StudyCampaign(StudyModel):
     schema_version: Literal[1] = 1
     campaign_id: Identifier
@@ -169,6 +212,7 @@ class StudyCampaign(StudyModel):
     planned_runs_registry: str | None = None
     available_models: str = "available_models.yaml"
     runtime_profile: str = "swe_mcp_config.yaml"
+    repositories: RepositoryPreparationConfig | None = None
     model: StudyModelProfile
     execution: CampaignExecution
     cohorts: dict[Identifier, CohortSpec]
