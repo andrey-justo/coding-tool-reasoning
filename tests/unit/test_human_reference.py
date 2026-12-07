@@ -5,18 +5,17 @@ from unittest.mock import Mock
 
 import pytest
 
+from src.evaluation.metrics.source_metrics import BuseWeimerModel
+from src.evaluation.metrics.source_scopes import SourceScopePolicy
 from src.experiments.human_reference import (
     _legacy_scores,
+    _source_scores,
     compare_human_reference,
     main,
     preflight_reference,
 )
 
 def test_scoped_reference_scores_production_without_discarding_rejected_tests():
-    from src.evaluation.metrics.source_metrics import BuseWeimerModel
-    from src.evaluation.metrics.source_scopes import SourceScopePolicy
-    from src.experiments.human_reference import _source_scores
-
     model = Mock(spec=BuseWeimerModel)
     model.csharp_parser = None
     model.jar_sha256 = "registered"

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 
+from src.evaluation.metrics.source_metrics import measure_complexity
+
 
 class LegacyComplexityMetricsStrategy:
     """Complexity metrics based on lightweight static heuristics."""
@@ -82,8 +84,6 @@ class ComplexityMetricsStrategy:
     """Language-aware, file-separated function metrics; no lexical fallback."""
 
     def compute(self, code: str, filename: str = "snippet.py") -> dict:
-        from src.evaluation.metrics.source_metrics import measure_complexity
-
         return measure_complexity({filename: code})
 
     def cyclomatic_complexity(self, code: str, filename: str = "snippet.py") -> int:
