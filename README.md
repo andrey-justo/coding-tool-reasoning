@@ -247,6 +247,86 @@ provenance separately from LLM judgment and build/test gates.
 See [the M-1 specification](docs/requirements/metrics.md) for formulas, schemas,
 collector requirements and the evidence-only CLI usable as a CI regression gate.
 Production rule mappings still need pre-registration; test fixtures are synthetic.
+### Language-neutral dependency metric prototype
+
+The dependency prototype compares frozen graphs of **functions/methods, files,
+or modules**; it does not require classes or object-oriented code. Its typed
+input contract is in `src/models/dependency_metrics.py`.
+
+```powershell
+python -m src.experiments.dependency_metrics --input GRAPH_PAIR.json --output NEW_COMPARISON.json
+```
+
+`GRAPH_PAIR.json` contains `before`, `after`, and an optional `boundary_policy`.
+Each graph records its source inventory/hashes, analyzed files, stable unit
+identities, directed dependencies, granularity, source role, measurement extent,
+collector configuration and coverage. An edge means **source depends on target**.
+The CLI refuses existing output files and surfaces invalid or incomparable inputs.
+
+The output is a before/after vector, **not an overall M-1 score**:
+
+- Absolute transitive change exposure, per-unit exposure and distinct dependencies.
+- Cross-module dependencies and module cycles.
+- Disconnected groups within modules, using supplied dependency/shared-resource
+  evidence. This is structural connectedness, not semantic responsibility cohesion.
+- Optional boundary violations and introduced/resolved violations, only against
+  independently specified directed allowed-dependency rules.
+
+Report absolute exposure alongside its fraction: adding isolated units can lower
+the fraction without reducing existing exposure. Retained, added and removed units
+are separate; removed units do not receive fabricated zero after-values. Complete
+graphs require complete analyzed inventories and no unresolved gaps. Incomplete
+graphs produce unavailable measurements with reasons, not successful partial
+scores. Comparable inputs must use the same collector/context, identity/module
+definitions and scope. Unchanged source hashes cannot produce changed LOC; an
+identical complete source inventory cannot produce different graph evidence.
+
+C functions and shared globals, and OO methods and shared fields, are representable
+and covered by explicit graph fixtures. **Compiler-resolved callable/file adapters
+are implemented for C# and Java; no automatic C collector is implemented.**
+The C# adapter uses Roslyn, with MSBuildWorkspace support for actual project
+references, linked sources, generated documents and compiler settings. The Java
+adapter uses javac/Trees with supplied native build contexts. Both collect
+statically resolved source-symbol references and observed shared-field users,
+not runtime may-call targets. Adapters must supply provenanced evidence and
+disclose unresolved dynamic/function-pointer targets as gaps; runtime reflective
+dispatch is outside this static scope. `shared_resources: null` means missing resource evidence;
+`[]` means supplied evidence found none. Module-only graphs cannot measure
+within-module connectedness. Without a boundary policy, violations remain
+unavailable; an explicit empty allowed list instead forbids cross-module links.
+
+The [corpus prototype findings](out/studies/p2-language-neutral-m1-r3-20261206/findings.md)
+cover declared production project/module graphs for 31 AI and 24 available human
+comparisons, with seven human slots unavailable. Their unchanged module-level
+deltas show this coarse view's lack of responsiveness in these cases, **not
+maintainability preservation**.
+
+The [compiler-resolved corpus findings](out/studies/p2-semantic-dependencies-corpus31-20261207/findings.md)
+and [matched callable/file indicators](out/studies/p2-semantic-dependencies-corpus31-20261207/matched-comparisons.csv)
+retain all 31 AI slots and 31 matched human slots at both granularities, including
+explicit unavailable references and compiler gaps. Consult the saved coverage
+and validation rather than treating every retained row as a complete measurement.
+The validated package contains 124 comparisons, 1,240 indicator rows and 620
+matched rows. Each granularity has 22 complete AI comparisons and 21 complete
+human comparisons; 15 execution slots have complete measurements on both sides.
+Nine AI and three human comparisons retain compiler gaps, and seven human
+references are unavailable. Repeated human references are not independent fixes.
+C# snapshots are materialized in separate copied workspaces before Compile-item
+evaluation, including added/removed files; auxiliary/generated documents are not
+replaced with stale source snapshots. The collector pins SDK 11.0.100 and restores
+copied package assets with automatic pruning disabled, preserving requested
+dependencies. Original repositories and recorded verification statuses are not
+changed. Source-generator projects use their own selected target frameworks,
+and workspace options retain the SDK's normal compiler-warning defaults.
+Changed generator implementations are rebuilt in isolated copies before after
+graphs are recollected; producer-build and generated-consumer compiler failures
+remain explicit unavailable measurements, not stale-baseline successes.
+Compile/reference/generated-source evidence and hashes are retained; the
+comparison layer records any obsolete preparation gaps retired using actual
+bound compiler references, without deleting the original evidence.
+Construct calibration remains separate from instrument implementation; no
+official M-1 mapping, weights or RQ changed.
+
 ### Human-reference metric comparison
 
 #### Corrected source metrics (new measurements only)
