@@ -1,6 +1,6 @@
 schema_version: 1
-campaign_config: ..\campaign.yaml
-task_config: ..\configured\S005-8384.yaml
+campaign_config: ../campaign.yaml
+task_config: ../configured/S005-8384.yaml
 job_id: exploratory-v1.strictness.main.set01-task05.r01.original.low
 study: strictness
 cohort: main
@@ -13,7 +13,7 @@ issue_url: https://github.com/akkadotnet/akka.net/issues/8384
 condition: low
 worker: mcp_supervised
 strictness: 0.2
-runtime_sha256: 86b4a2393d6a4f89620024ddfa5cbbdfa6ad393d861a3a343d9ccc3c06399717
+runtime_sha256: a6750d8ab0286830d79c00859065d366e5a3d8f2a9c651e7d10d3f0dd2d0e82f
 status: blocked
 blockers:
 - AI-tool use approval has not been recorded.
