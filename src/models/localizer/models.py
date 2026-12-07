@@ -13,9 +13,22 @@ class LocalizationHit:
 
 
 @dataclass
+class StrategyMeasurement:
+    name: str
+    elapsed_seconds: float
+    hit_count: int
+    weight: float
+
+
+@dataclass
 class LocalizerResult:
     selected_files: list[str]
     details: list[dict[str, object]]
+    candidate_count: int | None = None
+    elapsed_seconds: float | None = None
+    strategy_measurements: list[StrategyMeasurement] = field(default_factory=list)
+    scope_status: str = "unspecified"
+    scope_base_ref: str | None = None
 
 
 class LocalizationStrategy(Protocol):

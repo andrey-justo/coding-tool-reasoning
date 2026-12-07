@@ -532,3 +532,25 @@ def write_markdown_report(
 
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
     markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def write_file_trace_csv(csv_path: Path, files: list[dict[str, Any]]) -> None:
+    columns = [
+        "path", "localized", "localizer_rank", "localizer_score", "planned",
+        "plan_step_ids", "requirement_ids", "plan_actions", "generation_attempted",
+        "generation_elapsed_seconds", "reported_generation_prompt_bytes",
+        "generation_error", "apply_outcome", "initial_changed", "repair_event_count",
+        "repair_changed", "final_changed", "historical_changed", "baseline_status",
+        "baseline_sha256", "initial_sha256", "final_sha256", "correctness_status",
+        "final_source_available",
+    ]
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        for file in files:
+            row = {key: file.get(key) for key in columns}
+            row["repair_event_count"] = len(file["repair_events"])
+            for key in ("plan_step_ids", "requirement_ids", "plan_actions"):
+                row[key] = json.dumps(file[key], ensure_ascii=False)
+            writer.writerow(row)
