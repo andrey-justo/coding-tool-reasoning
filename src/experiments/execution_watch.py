@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import importlib
 import json
 import math
 import os
 import sys
 import time
+from ctypes import wintypes
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TextIO
@@ -74,8 +76,7 @@ def _read_json(path: Path) -> object:
         with path.open(encoding="utf-8-sig") as stream:
             return json.load(stream)
 
-    import msvcrt
-    from ctypes import wintypes
+    msvcrt = importlib.import_module("msvcrt")
 
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     create_file = kernel.CreateFileW
