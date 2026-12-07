@@ -29,6 +29,7 @@ from src.evaluation.metrics.source_scopes import (
     measure_source_files,
     production_sources,
 )
+from src.experiments.issue_mcp_experiment import _base_ref_worktree
 from src.models.structural_metrics import MeasurementSnapshot
 from src.service.source_text import decode_source
 
@@ -74,8 +75,6 @@ def _ancestor(repo: Path, before: str, after: str) -> None:
 def preflight_reference(
     repo: Path, baseline: str, human_ref: str, human_base: str
 ) -> dict[str, Any]:
-    from src.experiments.issue_mcp_experiment import _base_ref_worktree
-
     baseline, human, parent = (
         _commit(repo, ref) for ref in (baseline, human_ref, human_base)
     )
