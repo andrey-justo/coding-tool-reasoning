@@ -4,6 +4,7 @@ import argparse
 import asyncio
 import contextlib
 import difflib
+import hashlib
 import json
 import logging
 import os
@@ -24,12 +25,15 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from src.evaluation.experiment_metrics import ExperimentMetricsEvaluator
+from src.evaluation.metrics.source_metrics import BuseWeimerModel
+from src.evaluation.metrics.source_scopes import load_scope_policy, production_sources
 from src.evaluation.metrics.structural import (
     canonical_hash,
     compare_structural_metrics,
     source_hash,
     validate_metric_sources,
 )
+from src.evaluation.pipeline_metrics import build_pipeline_metrics
 from src.evaluation.sonarqube_client import SonarIssueQuery, SonarQubeClient
 from src.evaluation.structural_analysis import (
     StructuralAnalysisConfig,
@@ -41,23 +45,22 @@ from src.experiments.repair_agent_loop import repair_with_agent
 from src.models.issue_planning import IssueDiscussion
 from src.models.issue_tracking import ParsedIssueUrl
 from src.models.localizer.models import LocalizerResult
+from src.models.structural_metrics import MeasurementSnapshot
 from src.models.swe_config import SweMcpConfig, ToolExecutionConfig
 from src.report.experiment_report_writer import (
     metrics_rows,
     write_csv_report,
+    write_file_trace_csv,
     write_log_report,
     write_markdown_report,
 )
 from src.service.issue_discussion_service import IssueDiscussionService
 from src.service.localizer import RepositoryIssueLocalizer
-
-from src.service.source_text import decode_source, write_source
-
 from src.service.localizer.strategies.filename import FilenameMatchingStrategy
 from src.service.localizer.strategies.regex_content import RegexContentMatchingStrategy
 from src.service.localizer.strategies.tfidf_content import TfIdfContentStrategy
 from src.service.localizer.utils import extract_focus_symbols
-
+from src.service.source_text import decode_source, write_source
 from src.service.verification_outcomes import coverage_only_failure
 
 logger = logging.getLogger(__name__)
@@ -130,6 +133,12 @@ def _count_apply_outcomes(
             )
         counts[str(outcome)] = counts.get(str(outcome), 0) + 1
     return counts
+
+
+def _baseline_coverage_only_failure(
+    return_code: int, test_counters: list[dict[str, str]], output: str,
+) -> bool:
+    return coverage_only_failure(return_code, test_counters, output)
 
 
 def _enforce_verification_verdict(
@@ -939,8 +948,33 @@ async def _run_mcp_workflow(
     repair_agent_max_seconds: float = 300,
     repair_mode: str = "loop",
     repair_concurrency: int = 3,
+    checkpoint_path: Path | None = None,
 ) -> dict[str, Any]:
     workspace_root = Path(__file__).resolve().parents[2]
+    from src.experiments.verification_preflight import run_baseline_preflight
+    from src.service.evidence_io import write_json_atomic
+    runtime = SweMcpConfig.load(str(workspace_root))
+    checkpoint = {
+        "version": "workflow-checkpoint-v1", "status": "started",
+        "repo_path": str(repo_path), "base_ref": base_ref,
+        "generated_code_by_file": {},
+    }
+
+    def persist(**values):
+        checkpoint.update(values)
+        if checkpoint_path is not None:
+            write_json_atomic(checkpoint_path, checkpoint)
+
+    persist()
+    if runtime.verification.baseline_preflight:
+        preflight = await asyncio.to_thread(
+            run_baseline_preflight, repo_path, base_ref, runtime.verification,
+            timeout_seconds=verification_timeout_seconds,
+        )
+        persist(baseline_preflight=preflight)
+        if preflight["status"] != "pass":
+            persist(status="baseline_blocked")
+            raise RuntimeError(f"Baseline preflight blocked ({preflight['failure_category']}).")
     server_params = StdioServerParameters(
         command=sys.executable,
         args=["-m", "src.main", "mcp-server"],
@@ -955,6 +989,11 @@ async def _run_mcp_workflow(
             tool_names = [tool.name for tool in tools.tools]
             log_lines.append(f"MCP tools available: {', '.join(tool_names)}")
 
+            stage_seconds: dict[str, float | None] = {}
+            apply_seconds: dict[str, float] = {}
+            verification_calls: list[dict[str, Any]] = []
+            repair_baseline_status: dict[str, str] = {}
+            phase_started = time.perf_counter()
             plan_result = await session.call_tool(
                 "plan_swe_code_change",
                 {
@@ -980,8 +1019,19 @@ async def _run_mcp_workflow(
                 raise ValueError(
                     "Evidence-grounded planning produced no validated implementation plan."
                 )
+            stage_seconds["planning"] = time.perf_counter() - phase_started
             log_lines.append("plan_swe_code_change completed")
+            for step in plan_content.get("implementation_plan", []):
+                path = step["target_file"]
+                if (
+                    step["action"] != "reuse"
+                    and path in original_code_by_file
+                    and path not in target_files
+                ):
+                    target_files.append(path)
+                    log_lines.append(f"Validated plan added a supporting edit: {path}")
 
+            phase_started = time.perf_counter()
             context_result = await session.call_tool(
                 "build_swe_code_context",
                 {
@@ -992,13 +1042,16 @@ async def _run_mcp_workflow(
             context_content = _coerce_json(
                 context_result.content[0].text if context_result.content else None
             )
+            stage_seconds["context"] = time.perf_counter() - phase_started
             log_lines.append("build_swe_code_context completed")
 
             apply_results: dict[str, dict[str, Any]] = {}
             generated_code_by_file: dict[str, str] = {}
 
+            phase_started = time.perf_counter()
             for target_file in target_files:
                 original_code = original_code_by_file.get(target_file, "")
+                apply_started = time.perf_counter()
                 apply_result = await session.call_tool(
                     "apply_plan_swe_code_change",
                     {
@@ -1012,6 +1065,7 @@ async def _run_mcp_workflow(
                 apply_content = _coerce_json(
                     apply_result.content[0].text if apply_result.content else None
                 )
+                apply_seconds[target_file] = time.perf_counter() - apply_started
                 if not isinstance(apply_content, dict):
                     apply_content = {
                         "target_file": target_file,
@@ -1036,16 +1090,24 @@ async def _run_mcp_workflow(
 
                 apply_results[target_file] = apply_content
                 generated_code_by_file[target_file] = generated_code
+                persist(
+                    status="generating", generated_code_by_file=dict(generated_code_by_file),
+                    plan=plan_content, apply_results=apply_results,
+                )
+            stage_seconds["generation"] = time.perf_counter() - phase_started
+            initial_generated_code_by_file = dict(generated_code_by_file)
 
             async def _run_verification_gate(
                 code_by_file: dict[str, str],
                 *,
                 focus_files: list[str] | None = None,
                 compile_only: bool = False,
+                remaining_seconds: float | None = None,
             ) -> dict[str, Any]:
                 logger.info(
                     "Verifying generated changes in %s files", len(code_by_file)
                 )
+                gate_started = time.perf_counter()
                 verification_result = await session.call_tool(
                     "verify_testability_gate",
                     {
@@ -1053,6 +1115,8 @@ async def _run_mcp_workflow(
                         "base_ref": base_ref,
                         "generated_code_by_file": code_by_file,
                         "timeout_seconds": verification_timeout_seconds,
+                        **({"total_timeout_seconds": remaining_seconds}
+                           if remaining_seconds is not None else {}),
                         **(
                             {"focus_files": focus_files, "compile_only": compile_only}
                             if focus_files is not None
@@ -1093,6 +1157,11 @@ async def _run_mcp_workflow(
                     verification_content.get("build", {}).get("status"),
                     verification_content.get("test", {}).get("status"),
                 )
+                verification_calls.append({
+                    "elapsed_seconds": time.perf_counter() - gate_started,
+                    "focus_files": focus_files,
+                    "compile_only": compile_only,
+                })
                 return verification_content
 
             build_repair_rounds: list[dict[str, Any]] = []
@@ -1115,6 +1184,8 @@ async def _run_mcp_workflow(
                     }
                 )
             )
+            verification_started = time.perf_counter()
+            stage_seconds["repair_controller"] = None
             if skip_verification_gate:
                 verification_gate = {
                     "enabled": False,
@@ -1138,6 +1209,17 @@ async def _run_mcp_workflow(
                     repo_path, base_ref, log_lines
                 ) as symbol_context_repo:
 
+                    repair_started = time.perf_counter()
+                    repair_deadline = time.monotonic() + repair_agent_max_seconds
+
+                    async def budgeted_gate(candidate):
+                        remaining = repair_deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError("Repair verification budget exhausted.")
+                        return await _run_verification_gate(
+                            candidate, remaining_seconds=remaining
+                        )
+
                     verification_gate, build_repair_rounds = await repair_with_agent(
                         session=session,
                         verification_gate=verification_gate,
@@ -1145,21 +1227,37 @@ async def _run_mcp_workflow(
                         apply_results=apply_results,
                         problem_summary=repair_problem_summary,
                         max_attempts=max_build_repair_attempts,
-                        run_gate=_run_verification_gate,
+                        run_gate=budgeted_gate,
                         log_lines=log_lines,
                         symbol_context_repo=symbol_context_repo,
                         max_seconds=repair_agent_max_seconds,
                         mode=repair_mode, concurrency=repair_concurrency,
+                        checkpoint_path=checkpoint_path.with_suffix(".repair.json")
+                        if checkpoint_path is not None else None,
+                        checkpoint_metadata={"base_commit": base_ref,
+                                             "repo_path": str(repo_path)},
                     )
+                    stage_seconds["repair_controller"] = time.perf_counter() - repair_started
                     for path in generated_code_by_file:
                         if path not in target_files:
                             target_files.append(path)
-                            baseline_path = symbol_context_repo / path
+                            baseline_path = symbol_context_repo / path if symbol_context_repo is not None else None
                             original_code_by_file[path] = (
                                 baseline_path.read_text(encoding="utf-8-sig")
-                                if baseline_path.is_file()
+                                if baseline_path is not None and baseline_path.is_file()
                                 else ""
                             )
+                            repair_baseline_status[path] = (
+                                "not_available" if baseline_path is None
+                                else "base_snapshot_file" if baseline_path.is_file()
+                                else "absent_at_base"
+                            )
+                            if baseline_path is None:
+                                log_lines.append(f"Baseline unavailable for repair-added file {path}; change attribution is unknown.")
+            stage_seconds["verification_and_repair"] = (
+                None if skip_verification_gate
+                else time.perf_counter() - verification_started
+            )
 
             combined_original = "\n\n".join(
                 f"### FILE: {path}\n{original_code_by_file.get(path, '')}"
@@ -1226,6 +1324,7 @@ async def _run_mcp_workflow(
                 + _as_pretty_json(judgement_summary)
             )
 
+            phase_started = time.perf_counter()
             judge_result = await session.call_tool(
                 "judge_swe_code_change",
                 {
@@ -1242,6 +1341,7 @@ async def _run_mcp_workflow(
                 apply_results=apply_results,
                 verification_gate=verification_gate,
             )
+            stage_seconds["judgement"] = time.perf_counter() - phase_started
             log_lines.append("judge_swe_code_change completed")
 
             first_target = target_files[0] if target_files else ""
@@ -1254,6 +1354,11 @@ async def _run_mcp_workflow(
                 "apply": first_apply,
                 "apply_results": apply_results,
                 "generated_code_by_file": generated_code_by_file,
+                "initial_generated_code_by_file": initial_generated_code_by_file,
+                "repair_baseline_status": repair_baseline_status,
+                "stage_seconds": stage_seconds,
+                "apply_seconds": apply_seconds,
+                "verification_calls": verification_calls,
                 "verification": verification_gate,
                 "build_repair": build_repair_rounds,
                 "test_repair": test_repair_rounds,
@@ -1403,7 +1508,84 @@ def _localize_at_base_ref(
             )
 
 
-def _evaluate_structural_block(
+def _planning_support_at_base_ref(
+    repo_path: Path,
+    base_ref: str,
+    issue_text: str,
+    primary_files: list[str],
+    log_lines: list[str],
+) -> dict[str, str]:
+    """Retrieve bounded supporting/test sources without consulting later revisions."""
+    query = " ".join(
+        [*(Path(path).stem for path in primary_files), *extract_focus_symbols(issue_text)]
+    )
+    localizer = RepositoryIssueLocalizer(
+        strategies=[
+            FilenameMatchingStrategy(), RegexContentMatchingStrategy(),
+            TfIdfContentStrategy(),
+        ]
+    )
+    with _base_ref_worktree(repo_path, base_ref, log_lines) as snapshot:
+        if snapshot is None:
+            raise ValueError("Planning support requires a materialized pinned baseline.")
+        ranking = localizer.localize(snapshot, query)
+        candidates = [
+            item["path"] for item in ranking.details
+            if item["score"] > 0 and item["path"] not in primary_files
+        ]
+        tests = [
+            path for path in candidates
+            if re.search(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)", path, re.I)
+            or re.search(r"(Tests?|Specs?)$", Path(path).stem)
+        ]
+        supporting = [path for path in candidates if path not in tests]
+        supporting_stems = [Path(path).stem.lower() for path in supporting[:3]]
+        primary_stems = [Path(path).stem for path in primary_files]
+        primary_test_scores = {
+            path: hit.score
+            for path, hit in RegexContentMatchingStrategy().score(
+                snapshot, " ".join(primary_stems), tests
+            ).items()
+        }
+        primary_test_names = {
+            name.lower() for stem in primary_stems
+            for name in (f"{stem}Test", f"{stem}Tests", f"Test{stem}", f"Tests{stem}")
+        }
+        primary_tests = sorted(
+            tests,
+            key=lambda path: (
+                Path(path).stem.lower() not in primary_test_names,
+                -primary_test_scores.get(path, 0),
+            )
+        )
+        related_tests = [
+            path for path in tests
+            if any(stem in Path(path).stem.lower() for stem in supporting_stems)
+        ]
+        related_tests.sort(
+            key=lambda path: -max(
+                len(stem) for stem in supporting_stems if stem in Path(path).stem.lower()
+            )
+        )
+        tests = list(dict.fromkeys([*primary_tests[:1], *related_tests[:1], *tests]))
+        selected = list(dict.fromkeys([*tests[:3], *supporting[:3], *candidates]))[:6]
+        sources = {}
+        for path in selected:
+            source_path = snapshot / path
+            if source_path.is_symlink() or not source_path.resolve().is_relative_to(snapshot.resolve()):
+                raise ValueError(f"Planning support escapes the pinned source tree: {path}")
+            if source_path.stat().st_size > 350_000:
+                log_lines.append(f"Planning support omitted oversized source: {path}")
+                continue
+            sources[path] = _run_git(repo_path, ["show", f"{base_ref}:{path}"])
+        log_lines.append(
+            f"Planning support selected {len(sources)} pinned baseline files "
+            f"(maximum six, up to three reserved for tests): {', '.join(sources)}"
+        )
+        return sources
+
+
+def _collect_structural_block(
     config_path: str | None,
     repo_path: Path,
     base_ref: str,
@@ -1411,6 +1593,7 @@ def _evaluate_structural_block(
     modified: dict[str, str],
     log_lines: list[str],
     registered_config: StructuralAnalysisConfig | None = None,
+    baseline_status: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     if not config_path:
         return {
@@ -1428,25 +1611,64 @@ def _evaluate_structural_block(
         raise ValueError("M-1 targets must be canonical repository-relative paths.")
     collected = []
     discovery = []
+    stages: dict[str, Any] = {}
     for stage, sources in (("before", original), ("after", modified)):
-        with _base_ref_worktree(repo_path, base_ref, log_lines) as worktree:
-            if worktree is None:
-                raise RuntimeError("Cannot materialize an isolated source snapshot for M-1.")
-            if stage == "before":
-                discovery = discover_analyzers(worktree)
-            for name, source in sources.items():
-                target = worktree / name
-                if not target.resolve().is_relative_to(worktree.resolve()) or target.is_symlink():
-                    raise ValueError(f"M-1 target resolves outside its isolated source scope: {name}")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_text(source, encoding="utf-8", newline="")
-            collected.append(collect_reports(config, stage, worktree, sources, path.parent))
-    inputs = metric_input(config, collected[0], collected[1])
-    validate_metric_sources(inputs, original, modified)
-    comparison = compare_structural_metrics(inputs)
+        try:
+            with _base_ref_worktree(repo_path, base_ref, log_lines) as worktree:
+                if worktree is None:
+                    raise RuntimeError("Cannot materialize an isolated source snapshot for M-1.")
+                if stage == "before":
+                    discovery = discover_analyzers(worktree)
+                for name, source in sources.items():
+                    target = worktree / name
+                    if not target.resolve().is_relative_to(worktree.resolve()) or target.is_symlink():
+                        raise ValueError(f"M-1 target resolves outside its isolated source scope: {name}")
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(source, encoding="utf-8", newline="")
+                reports = collect_reports(config, stage, worktree, sources, path.parent)
+                collected.append(reports)
+                stages[stage] = {
+                    "status": "ok",
+                    "reports": [report.model_dump(mode="json") for report in reports],
+                }
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, requests.RequestException) as error:
+            reason = f"{stage}: {type(error).__name__}: {error}"
+            logger.error("Structural metrics unavailable: %s", reason)
+            log_lines.append(f"Structural metrics unavailable: {reason}")
+            stages[stage] = {"status": "unavailable", "reason": reason}
+    if any(stage["status"] != "ok" for stage in stages.values()):
+        return {
+            "status": "unavailable",
+            "reason": "; ".join(
+                stage["reason"] for stage in stages.values() if stage["status"] != "ok"
+            ),
+            "registration_sha256": canonical_hash(config.model_dump(mode="json")),
+            "stages": stages,
+        }
+    try:
+        if baseline_status is not None and (
+            set(baseline_status) != set(original)
+            or any(
+                status not in {"git_source_string", "base_snapshot_file"}
+                for status in baseline_status.values()
+            )
+        ):
+            raise ValueError("M-1 comparison requires known baseline sources for every path.")
+        inputs = metric_input(config, collected[0], collected[1])
+        validate_metric_sources(inputs, original, modified)
+        comparison = compare_structural_metrics(inputs)
+    except ValueError as error:
+        reason = f"Structural comparison unavailable: {error}"
+        logger.error(reason)
+        log_lines.append(reason)
+        return {
+            "status": "unavailable", "reason": reason, "stages": stages,
+            "registration_sha256": canonical_hash(config.model_dump(mode="json")),
+        }
     log_lines.append(f"M-1 structural effectiveness: {comparison.effectiveness_verdict}.")
     return {
         "status": "ok",
+        "stages": stages,
         "discovery": discovery,
         "registration_sha256": canonical_hash(config.model_dump(mode="json")),
         "selection": [
@@ -1460,6 +1682,29 @@ def _evaluate_structural_block(
     }
 
 
+def _evaluate_structural_block(
+    config_path: str | None,
+    repo_path: Path,
+    base_ref: str,
+    original: dict[str, str],
+    modified: dict[str, str],
+    log_lines: list[str],
+    registered_config: StructuralAnalysisConfig | None = None,
+    baseline_status: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    try:
+        return _collect_structural_block(
+            config_path, repo_path, base_ref, original, modified, log_lines,
+            registered_config=registered_config,
+            baseline_status=baseline_status,
+        )
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, requests.RequestException) as error:
+        reason = f"Structural metrics unavailable: {type(error).__name__}: {error}"
+        logger.error(reason)
+        log_lines.append(reason)
+        return {"status": "unavailable", "reason": reason}
+
+
 def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
     if args.nfr_focus.strip():
         raise ValueError(
@@ -1467,15 +1712,33 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
         )
     log_lines: list[str] = []
     run_started = datetime.now(timezone.utc).isoformat()
+    experiment_started = time.perf_counter()
 
     repo_path = Path(args.repo_path).resolve()
+    measurement_mode = getattr(args, "measurement_mode", "standard")
+    measurement_required = measurement_mode == "required"
+    capture_sources = measurement_mode in {"capture", "required"}
     structural_config_path = getattr(args, "structural_analysis_config", None)
+    readability_config_path = getattr(args, "readability_model_config", None)
+    scope_config_path = getattr(args, "source_scope_config", None)
+    source_scope_policy = load_scope_policy(Path(scope_config_path) if scope_config_path else None)
+    readability_model = (
+        BuseWeimerModel.from_config(Path(readability_config_path))
+        if readability_config_path else None
+    )
+    if measurement_required and not structural_config_path:
+        raise ValueError(
+            "--measurement-mode required needs --structural-analysis-config; "
+            "rule mappings and normalization scales cannot be inferred."
+        )
     registered_structural_config = (
         StructuralAnalysisConfig.model_validate_json(
             Path(structural_config_path).read_text(encoding="utf-8")
         )
         if structural_config_path else None
     )
+    if capture_sources:
+        args.base_ref = _run_git(repo_path, ["rev-parse", "--verify", f"{args.base_ref}^{{commit}}"])
     parsed_issue = _parse_issue_url(args.issue_url)
 
     token = args.github_token or os.getenv("GITHUB_TOKEN")
@@ -1541,6 +1804,7 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
         neo4j_database=semantic_index_config.neo4j_database,
         min_relative_score=args.localizer_relative_score_threshold,
     )
+    localization_started = time.perf_counter()
     localization = _localize_at_base_ref(
         repo_path=repo_path,
         base_ref=args.base_ref,
@@ -1549,7 +1813,9 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
         candidate_paths=pr_candidate_files,
         log_lines=log_lines,
     )
-    target_files = localization.selected_files
+    localization_seconds = time.perf_counter() - localization_started
+    localized_files = list(localization.selected_files)
+    target_files = list(localized_files)
     if not target_files:
         raise ValueError("Localizer could not identify candidate files for this issue.")
     log_lines.append(
@@ -1568,35 +1834,18 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
     original_code_by_file: dict[str, str] = {}
     reference_modified_by_file: dict[str, str] = {}
     reference_diff_by_file: dict[str, str] = {}
+    baseline_status: dict[str, str] = {}
     for target_file in target_files:
         try:
             original_code_by_file[target_file] = _run_git(
                 repo_path, ["show", f"{base_ref}:{target_file}"]
             )
+            baseline_status[target_file] = "git_source_string"
         except subprocess.CalledProcessError:
             original_code_by_file[target_file] = ""
+            baseline_status[target_file] = "git_read_failed"
             log_lines.append(
                 f"Base ref file not found ({base_ref}:{target_file}); using empty original content."
-            )
-
-        try:
-            reference_modified_by_file[target_file] = _run_git(
-                repo_path, ["show", f"{head_ref}:{target_file}"]
-            )
-        except subprocess.CalledProcessError:
-            reference_modified_by_file[target_file] = ""
-            log_lines.append(
-                f"Head ref file not found ({head_ref}:{target_file}); using empty reference content."
-            )
-
-        try:
-            reference_diff_by_file[target_file] = _run_git(
-                repo_path, ["diff", f"{base_ref}..{head_ref}", "--", target_file]
-            )
-        except subprocess.CalledProcessError:
-            reference_diff_by_file[target_file] = ""
-            log_lines.append(
-                f"Could not compute reference diff for {target_file} between {base_ref} and {head_ref}."
             )
 
     if args.model:
@@ -1605,6 +1854,15 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
         os.environ["DEFAULT_MODEL_ENDPOINT"] = args.model_endpoint
 
     nfr_focus = [entry.strip() for entry in args.nfr_focus.split(",") if entry.strip()]
+    support_sources = _planning_support_at_base_ref(
+        repo_path, base_ref,
+        "\n".join([discussion.title, *(item.body for item in discussion.evidence)]),
+        target_files, log_lines,
+    )
+    original_code_by_file.update(support_sources)
+    baseline_status.update({path: "git_source_string" for path in support_sources})
+    planning_input_files = list(original_code_by_file)
+    planning_input_bytes = sum(len(source.encode("utf-8")) for source in original_code_by_file.values())
     mcp_payload = asyncio.run(
         _run_mcp_workflow(
             repo_path=repo_path,
@@ -1623,6 +1881,8 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
             repair_agent_max_seconds=repair_execution.repair_agent_max_seconds,
             repair_mode=repair_execution.repair_mode,
             repair_concurrency=repair_execution.repair_concurrency,
+            checkpoint_path=Path(args.out_json).with_suffix(".checkpoint.json")
+            if getattr(args, "out_json", None) else None,
         )
     )
 
@@ -1631,12 +1891,35 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
         if isinstance(mcp_payload.get("apply_results"), dict)
         else {}
     )
-    generated_code_by_file = {
-        path: str(payload.get("generated_code") or original_code_by_file.get(path, ""))
-        for path, payload in apply_results.items()
-        if isinstance(payload, dict)
-    }
+    final_sources = mcp_payload.get("generated_code_by_file")
+    if final_sources is not None:
+        if not isinstance(final_sources, dict) or any(
+            not isinstance(path, str) or not isinstance(source, str)
+            for path, source in final_sources.items()
+        ):
+            raise ValueError("MCP final source snapshot must map file paths to source text.")
+        generated_code_by_file = dict(final_sources)
+    else:
+        generated_code_by_file = {
+            path: payload["generated_code"] if isinstance(payload.get("generated_code"), str)
+            else original_code_by_file.get(path, "")
+            for path, payload in apply_results.items() if isinstance(payload, dict)
+        }
+    baseline_status.update(mcp_payload.get("repair_baseline_status") or {})
+    for path in generated_code_by_file:
+        if path not in target_files:
+            target_files.append(path)
+        if path not in original_code_by_file:
+            try:
+                original_code_by_file[path] = _run_git(repo_path, ["show", f"{base_ref}:{path}"])
+                baseline_status[path] = "git_source_string"
+            except subprocess.CalledProcessError:
+                original_code_by_file[path] = ""
+                baseline_status[path] = "git_read_failed"
+                log_lines.append(f"Baseline read failed for final file {path}; change attribution is unknown.")
     for target_file in target_files:
+        if final_sources is not None and target_file not in generated_code_by_file:
+            raise ValueError(f"MCP final source snapshot is missing execution file: {target_file}")
         generated_code_by_file.setdefault(
             target_file, original_code_by_file.get(target_file, "")
         )
@@ -1704,6 +1987,43 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
                     f"Could not compute reference diff for {target_file} between {base_ref} and {head_ref}."
                 )
 
+    historical_files: list[str] | None = None
+    historical_status = "unavailable_no_explicit_historical_reference"
+    if head_ref != "HEAD" and (args.head_ref or detected_pr is not None):
+        try:
+            inventory = subprocess.run(
+                ["git", "-C", str(repo_path), "diff", "--name-only", "--no-renames",
+                 "-z", f"{base_ref}..{head_ref}"],
+                capture_output=True, text=True, check=True,
+            ).stdout
+            historical_files = [path for path in inventory.split("\0") if path]
+            historical_status = "post_execution_historical_file_inventory"
+        except subprocess.CalledProcessError as error:
+            historical_status = "historical_file_inventory_failed"
+            log_lines.append(f"Historical file inventory failed; overlap metrics are unavailable: {error}")
+
+    stage_seconds = {"localization_including_materialization": localization_seconds}
+    stage_seconds.update(mcp_payload.get("stage_seconds") or {})
+    pipeline = build_pipeline_metrics(
+        localization=localization, localized_files=localized_files,
+        baseline=original_code_by_file,
+        initial=mcp_payload.get("initial_generated_code_by_file"),
+        final=generated_code_by_file, baseline_status=baseline_status,
+        plan=mcp_payload["plan"], apply_results=apply_results,
+        repair_rounds=_sanitize_build_repair_rounds(mcp_payload.get("build_repair"))
+        + _sanitize_test_repair_rounds(mcp_payload.get("test_repair")),
+        verification=verification_gate,
+        historical_files=historical_files, historical_status=historical_status,
+        stage_seconds=stage_seconds, planning_input_files=planning_input_files,
+        planning_input_bytes=planning_input_bytes, issue_prompt=issue_prompt,
+        context_payload_bytes=len(json.dumps(
+            mcp_payload["context"], ensure_ascii=False, sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")),
+        apply_seconds=mcp_payload.get("apply_seconds"),
+    )
+    pipeline["apply_seconds"] = mcp_payload.get("apply_seconds") or {}
+    pipeline["verification_calls"] = mcp_payload.get("verification_calls") or []
     generated_diff_by_file: dict[str, str] = {}
     for target_file in target_files:
         generated_diff_by_file[target_file] = "\n".join(
@@ -1758,16 +2078,32 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
             f"LLM debug artifacts written to {llm_debug_dir} ({len(llm_debug_files)} files)."
         )
 
-    evaluator = ExperimentMetricsEvaluator()
-
-    structural = _evaluate_structural_block(
-        structural_config_path,
-        repo_path, base_ref,
-        {path: original_code_by_file[path] for path in target_files},
-        {path: generated_code_by_file[path] for path in target_files},
-        log_lines,
-        registered_config=registered_structural_config,
+    evaluator = ExperimentMetricsEvaluator(
+        readability_model=readability_model, source_scope_policy=source_scope_policy,
     )
+    structural_before = {path: original_code_by_file[path] for path in target_files}
+    structural_after = {path: generated_code_by_file[path] for path in target_files}
+    try:
+        if source_scope_policy and structural_config_path:
+            structural_before = production_sources(structural_before, source_scope_policy)
+            structural_after = production_sources(structural_after, source_scope_policy)
+        structural = _evaluate_structural_block(
+            structural_config_path,
+            repo_path, base_ref, structural_before, structural_after, log_lines,
+            registered_config=registered_structural_config,
+            baseline_status={path: baseline_status[path] for path in structural_before}
+            if capture_sources else None,
+        )
+    except ValueError as error:
+        reason = f"Production structural metrics unavailable: {error}"
+        logger.error(reason)
+        log_lines.append(reason)
+        structural = {"status": "unavailable", "reason": reason}
+    if source_scope_policy:
+        structural.update(
+            source_role="production", measurement_extent="selected_files",
+            source_scope_policy_sha256=source_scope_policy.sha256,
+        )
     if structural["status"] == "ok":
         comparison = structural["comparison"]
         mcp_payload["judgement"].update(
@@ -1775,6 +2111,20 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
             effectiveness_verdict=comparison["effectiveness_verdict"],
             objective_metrics_reason=comparison["rationale"],
         )
+    measurement_snapshot = None
+    if capture_sources:
+        measurement_snapshot = MeasurementSnapshot(
+            base_commit=base_ref,
+            before={
+                path: {"source": original_code_by_file[path], "sha256": source_hash(original_code_by_file[path])}
+                for path in target_files
+            },
+            after={
+                path: {"source": generated_code_by_file[path], "sha256": source_hash(generated_code_by_file[path])}
+                for path in target_files
+            },
+            baseline_status={path: baseline_status[path] for path in target_files},
+        ).model_dump(mode="json")
 
     solid_delta_payload: dict[str, Any] | None = None
     if args.sonar_url and args.sonar_token and args.sonar_project_key:
@@ -1839,10 +2189,12 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
 
     original_metrics = evaluator.evaluate_all(
         generated_code=original_code,
+        source_files={path: original_code_by_file[path] for path in target_files},
         reference_code=original_code,
         requirements=[issue_prompt],
         artifacts=original_code,
         test_total=None,
+        compute_semantic_similarity=not getattr(args, "skip_semantic_similarity", False),
     )
     gate_test_pass_rate = verification_gate.get("test_pass_rate")
     gate_test_total = None
@@ -1855,13 +2207,19 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
 
     modified_metrics = evaluator.evaluate_all(
         generated_code=generated_code,
+        source_files={path: generated_code_by_file[path] for path in target_files},
         reference_code=original_code,
         requirements=[issue_prompt],
         artifacts=generated_code,
         test_total=gate_test_total,
         test_failures=gate_test_failures,
         test_errors=gate_test_errors,
+        compute_semantic_similarity=not getattr(args, "skip_semantic_similarity", False),
     )
+
+    def metric_difference(group: str, key: str) -> float | None:
+        before, after = original_metrics[group].get(key), modified_metrics[group].get(key)
+        return None if before is None or after is None else after - before
 
     delta = {
         "solid_violation_delta": (
@@ -1869,18 +2227,11 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
             if solid_delta_payload is not None
             else None
         ),
-        "cognitive_complexity": (
-            modified_metrics["complexity"]["cognitive_complexity"]
-            - original_metrics["complexity"]["cognitive_complexity"]
-        ),
-        "cyclomatic_complexity": (
-            modified_metrics["complexity"]["cyclomatic_complexity"]
-            - original_metrics["complexity"]["cyclomatic_complexity"]
-        ),
-        "buse_weimer_proxy": (
-            float(modified_metrics["readability"]["buse_weimer_proxy"])
-            - float(original_metrics["readability"]["buse_weimer_proxy"])
-        ),
+        "cognitive_complexity": metric_difference("complexity", "cognitive_complexity"),
+        "cyclomatic_complexity": metric_difference("complexity", "cyclomatic_complexity"),
+        "buse_weimer": metric_difference("readability", "buse_weimer"),
+        "without_comments_debug": metric_difference("readability", "without_comments_debug"),
+        "buse_weimer_proxy": None,
     }
 
     report = {
@@ -1913,7 +2264,7 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
                 "strategy_count": len(localizer.strategies),
                 "relative_score_threshold": localizer.min_relative_score,
                 "details": localization.details,
-                "selected_files": target_files,
+                "selected_files": localized_files,
             },
             "base_ref": base_ref,
             "head_ref": head_ref,
@@ -1968,12 +2319,25 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
                 "json_response": True,
             },
             "metrics": {
-                "semantic_similarity_model": "microsoft/codebert-base",
+                "measurement_mode": getattr(args, "measurement_mode", "standard"),
+                "pipeline_metric_version": pipeline["metric_version"],
+                "semantic_similarity_model": (
+                    None if getattr(args, "skip_semantic_similarity", False)
+                    else "microsoft/codebert-base"
+                ),
+                "semantic_similarity_status": (
+                    "disabled-by-request"
+                    if getattr(args, "skip_semantic_similarity", False)
+                    else "enabled"
+                ),
                 "requirements_coverage_strategy": "token-coverage",
+                "source_metric_protocol": "source-functions-v2",
+                "complexity_instrument": original_metrics["complexity"].get("instrument"),
+                "readability_instrument": original_metrics["readability"].get("instrument"),
                 "test_pass_rate_source": verification_gate.get(
                     "test_pass_rate_source", "not-run"
                 ),
-                "readability": ["buse_weimer_proxy", "llm_evaluation"],
+                "readability": ["buse_weimer", "without_comments_debug", "llm_evaluation"],
                 "solid_delta_source": "sonarqube" if solid_delta_payload else "not-run",
                 "sonarqube": {
                     "enabled": bool(
@@ -2033,6 +2397,7 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
             "generated_unified_diff_by_file": generated_diff_by_file,
         },
         "metrics": {
+            "pipeline": pipeline,
             "design_quality": {
                 "solid_violation_delta": solid_delta_payload,
                 "structural": structural,
@@ -2041,21 +2406,47 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
             "modified": modified_metrics,
             "delta": delta,
         },
+        "measurement_snapshot": measurement_snapshot,
         "logs": {
             "lines": log_lines,
         },
         "verification": verification_gate,
     }
+    pipeline["runner_processing_seconds"] = time.perf_counter() - experiment_started
     return report
 
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run generic MCP issue experiment")
+    parser.add_argument(
+        "--source-scope-config",
+        help="Registered source-role path rules; production is primary, with separate test/auxiliary/all-source diagnostics.",
+    )
+    parser.add_argument(
+        "--readability-model-config",
+        help="Registered local Buse-Weimer Java/JAR/hash configuration; absent means unavailable, never proxy fallback.",
+    )
     parser.add_argument("--issue-url", required=True, help="GitHub issue URL")
     parser.add_argument("--repo-path", required=True, help="Local repository path")
     parser.add_argument("--swe-config", help="Explicit SWE runtime snapshot shared with the MCP subprocess.")
     parser.add_argument("--task-prompt-file", help="Human-authored task wording added to the same issue evidence.")
     parser.add_argument("--sampling-controls-unavailable", action="store_true", help="Report seed/temperature as unsupported, not controlled experimental parameters.")
+    parser.add_argument(
+        "--skip-semantic-similarity",
+        action="store_true",
+        help="Skip CodeBERT similarity and its model download; report the metric as unavailable.",
+    )
+    parser.add_argument(
+        "--measurement-mode",
+        choices=("standard", "capture", "required"),
+        default="standard",
+        help=(
+            "capture pins and saves before/final sources without requiring M-1; "
+            "required also validates an explicit M-1 configuration before inference, "
+            "attempts both snapshots independently of verification/judgment, saves "
+            "replayable sources, and exits 2 after reporting unavailable M-1."
+        ),
+    )
     parser.add_argument(
         "--structural-analysis-config",
         help="Pre-registered JSON protocol and analyzer configuration for M-1. Omission explicitly records not-run.",
@@ -2124,7 +2515,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--nfr-focus",
         default="",
-        help="Optional explicit NFR override. By default discover NFRs from issue evidence.",
+        help="Removed override: NFR focus is always inferred; nonempty values are rejected.",
     )
     parser.add_argument(
         "--model",
@@ -2281,27 +2672,56 @@ def main(argv: list[str] | None = None) -> int:
     out_md = Path(args.out_md).resolve()
     out_csv = Path(args.out_csv).resolve()
     out_log = Path(args.out_log).resolve()
+    out_files_csv = out_csv.with_name(f"{out_csv.stem}.files.csv")
+    if out_files_csv in {out_json, out_md, out_csv, out_log}:
+        raise ValueError("Derived file-trace CSV collides with another report output.")
 
     if args.clean_output:
         out_json.unlink(missing_ok=True)
         out_md.unlink(missing_ok=True)
         out_csv.unlink(missing_ok=True)
         out_log.unlink(missing_ok=True)
+        out_files_csv.unlink(missing_ok=True)
         if args.metrics_llm_debug_dir:
             debug_dir = Path(args.metrics_llm_debug_dir).resolve()
             for old_md in debug_dir.glob("*.md"):
                 old_md.unlink(missing_ok=True)
 
-    report = _run_experiment(args)
+    try:
+        report = _run_experiment(args)
+    except (Exception, KeyboardInterrupt) as error:
+        from src.service.evidence_io import write_json_atomic
+        checkpoint_path = out_json.with_suffix(".checkpoint.json")
+        checkpoint = (
+            json.loads(checkpoint_path.read_bytes()) if checkpoint_path.exists() else {}
+        )
+        checkpoint.update(
+            status="failed", error=f"{type(error).__name__}: {error}",
+            execution_id=execution_id,
+        )
+        write_json_atomic(checkpoint_path, checkpoint)
+        logger.exception("Experiment failed; retained evidence in %s", checkpoint_path)
+        raise
     rows = metrics_rows(report)
 
     out_json.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_text(
         json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
     )
+    from src.service.evidence_io import write_json_atomic
+    checkpoint_path = out_json.with_suffix(".checkpoint.json")
+    if checkpoint_path.exists():
+        checkpoint = json.loads(checkpoint_path.read_bytes())
+        checkpoint.update(
+            status="completed", final_report=str(out_json),
+            final_report_sha256=hashlib.sha256(out_json.read_bytes()).hexdigest(),
+            testability_gate=report.get("testability_gate"),
+        )
+        write_json_atomic(checkpoint_path, checkpoint)
     write_csv_report(out_csv, rows)
+    write_file_trace_csv(out_files_csv, report["metrics"]["pipeline"]["files"])
     write_log_report(out_log, report["logs"]["lines"])
-    write_markdown_report(out_md, report, rows, out_json, out_csv, out_log)
+    write_markdown_report(out_md, report, rows, out_json, out_csv, out_log, file_trace_csv_path=out_files_csv)
 
     judgement = report["mcp"].get("judgement")
     if isinstance(judgement, dict):
@@ -2317,92 +2737,13 @@ def main(argv: list[str] | None = None) -> int:
     print(f"JSON report: {out_json}")
     print(f"Markdown report: {out_md}")
     print(f"CSV report: {out_csv}")
+    print(f"File trace CSV: {out_files_csv}")
     print(f"Log report: {out_log}")
+    if args.measurement_mode == "required" and report["metrics"]["design_quality"]["structural"]["status"] != "ok":
+        print("Required M-1 measurement unavailable; diagnostic reports were saved.", file=sys.stderr)
+        return 2
     return 0
 
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-def _planning_support_at_base_ref(
-    repo_path: Path,
-    base_ref: str,
-    issue_text: str,
-    primary_files: list[str],
-    log_lines: list[str],
-) -> dict[str, str]:
-    """Retrieve bounded supporting/test sources without consulting later revisions."""
-    query = " ".join(
-        [*(Path(path).stem for path in primary_files), *extract_focus_symbols(issue_text)]
-    )
-    localizer = RepositoryIssueLocalizer(
-        strategies=[
-            FilenameMatchingStrategy(), RegexContentMatchingStrategy(),
-            TfIdfContentStrategy(),
-        ]
-    )
-    with _base_ref_worktree(repo_path, base_ref, log_lines) as snapshot:
-        if snapshot is None:
-            raise ValueError("Planning support requires a materialized pinned baseline.")
-        ranking = localizer.localize(snapshot, query)
-        candidates = [
-            item["path"] for item in ranking.details
-            if item["score"] > 0 and item["path"] not in primary_files
-        ]
-        tests = [
-            path for path in candidates
-            if re.search(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)", path, re.I)
-            or re.search(r"(Tests?|Specs?)$", Path(path).stem)
-        ]
-        supporting = [path for path in candidates if path not in tests]
-        supporting_stems = [Path(path).stem.lower() for path in supporting[:3]]
-        primary_stems = [Path(path).stem for path in primary_files]
-        primary_test_scores = {
-            path: hit.score
-            for path, hit in RegexContentMatchingStrategy().score(
-                snapshot, " ".join(primary_stems), tests
-            ).items()
-        }
-        primary_test_names = {
-            name.lower() for stem in primary_stems
-            for name in (f"{stem}Test", f"{stem}Tests", f"Test{stem}", f"Tests{stem}")
-        }
-        primary_tests = sorted(
-            tests,
-            key=lambda path: (
-                Path(path).stem.lower() not in primary_test_names,
-                -primary_test_scores.get(path, 0),
-            )
-        )
-        related_tests = [
-            path for path in tests
-            if any(stem in Path(path).stem.lower() for stem in supporting_stems)
-        ]
-        related_tests.sort(
-            key=lambda path: -max(
-                len(stem) for stem in supporting_stems if stem in Path(path).stem.lower()
-            )
-        )
-        tests = list(dict.fromkeys([*primary_tests[:1], *related_tests[:1], *tests]))
-        selected = list(dict.fromkeys([*tests[:3], *supporting[:3], *candidates]))[:6]
-        sources = {}
-        for path in selected:
-            source_path = snapshot / path
-            if source_path.is_symlink() or not source_path.resolve().is_relative_to(snapshot.resolve()):
-                raise ValueError(f"Planning support escapes the pinned source tree: {path}")
-            if source_path.stat().st_size > 350_000:
-                log_lines.append(f"Planning support omitted oversized source: {path}")
-                continue
-            sources[path] = _run_git(repo_path, ["show", f"{base_ref}:{path}"])
-        log_lines.append(
-            f"Planning support selected {len(sources)} pinned baseline files "
-            f"(maximum six, up to three reserved for tests): {', '.join(sources)}"
-        )
-        return sources
-
-
-def _baseline_coverage_only_failure(
-    return_code: int, test_counters: list[dict[str, str]], output: str,
-) -> bool:
-    return coverage_only_failure(return_code, test_counters, output)

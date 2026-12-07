@@ -4,6 +4,8 @@ import json
 from dataclasses import dataclass
 from typing import Any, Optional
 
+from src.evaluation.metrics.source_metrics import BuseWeimerModel, measure_readability
+
 
 @dataclass
 class LLMEvaluation:
@@ -11,7 +13,7 @@ class LLMEvaluation:
     rationale: str
 
 
-class ReadabilityMetricsStrategy:
+class LegacyReadabilityMetricsStrategy:
     """Readability metrics including heuristic proxy and optional LLM rating."""
 
     def buse_weimer_readability_proxy(self, code: str) -> float:
@@ -103,4 +105,44 @@ class ReadabilityMetricsStrategy:
         else:
             result["llm_evaluation"] = None
 
+        return result
+
+
+class ReadabilityMetricsStrategy:
+    """Authentic-model measurements; the old formula is replay-only."""
+
+    def __init__(self, model: BuseWeimerModel | None = None) -> None:
+        self.model = model
+
+    def llm_readability_evaluation(
+        self,
+        code: str,
+        llm_client: Any,
+        model: str | None = None,
+    ) -> LLMEvaluation:
+        return LegacyReadabilityMetricsStrategy().llm_readability_evaluation(
+            code,
+            llm_client,
+            model,
+        )
+
+    def compute(
+        self,
+        code: str,
+        llm_client: Any | None = None,
+        llm_model: str | None = None,
+        *,
+        source_files: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        result = measure_readability(
+            source_files if source_files is not None else {"snippet.py": code},
+            self.model,
+        )
+        result["llm_evaluation"] = None
+        if llm_client is not None:
+            evaluation = self.llm_readability_evaluation(code, llm_client, llm_model)
+            result["llm_evaluation"] = {
+                "score": evaluation.score,
+                "rationale": evaluation.rationale,
+            }
         return result

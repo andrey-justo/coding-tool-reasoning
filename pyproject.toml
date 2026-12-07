@@ -13,6 +13,8 @@ azure-identity = "1.25.1"
 github-copilot-sdk = "1.0.23"
 bert-score = "0.3.13"
 logging = "0.4.9.6"
+lizard = { url = "https://mirrors.aliyun.com/pypi/packages/6f/c8/c4af1e2aeb2fa71495684c64d491a8b9713344f0eeb3884ccfefc7569d2f/lizard-1.26.1-py2.py3-none-any.whl" }
+pathspec = { url = "https://mirrors.aliyun.com/pypi/packages/f1/d9/7fb5aa316bc299258e68c73ba3bddbc499654a07f151cba08f6153988714/pathspec-1.1.1-py3-none-any.whl" }
 matplotlib = "3.10.7"
 networkx = "3.6"
 numpy = "^2.2.6"

@@ -204,10 +204,39 @@ def test_empty_localizer_records_an_observed_empty_scope(tmp_path):
     assert result.strategy_measurements == []
 
 
+@pytest.mark.parametrize("skip_verification", [False, True])
+@pytest.mark.parametrize("inventory_failure", [False, True])
+@pytest.mark.parametrize("skip_semantic_similarity", [False, True])
+def test_main_cli_traces_real_workflow_boundaries_with_mocked_external_services(
+    tmp_path: Path,
+    monkeypatch,
+    skip_verification,
+    inventory_failure,
+    skip_semantic_similarity,
+):
+    _exercise_main_cli_workflow(
+        tmp_path, monkeypatch, skip_verification, inventory_failure,
+        skip_semantic_similarity,
+    )
 
 
-
-
+@pytest.mark.parametrize("test_status,verdict", [("fail", "rejected"), ("warning", "risky")])
+def test_final_reports_keep_metrics_despite_failed_verification_or_quality_and_analyzer(
+    tmp_path, monkeypatch, test_status, verdict,
+):
+    _exercise_main_cli_workflow(
+        tmp_path, monkeypatch, False, False, True,
+        test_status=test_status, verdict=verdict, structural_failure=True,
+    )
+    report = json.loads((tmp_path / "run.json").read_text(encoding="utf-8"))
+    assert report["testability_gate"]["test_status"] == test_status
+    assert report["mcp"]["judgement"]["overall_verdict"] == verdict
+    assert report["metrics"]["design_quality"]["structural"]["status"] == "unavailable"
+    assert report["metrics"]["modified"]["complexity"]["cyclomatic_complexity"] >= 1
+    assert report["metrics"]["modified"]["readability"]["buse_weimer_proxy"] == 0.5
+    assert "cannot compile" in (tmp_path / "run.log").read_text(encoding="utf-8")
+    assert (tmp_path / "run.csv").stat().st_size > 0
+    assert (tmp_path / "run.md").stat().st_size > 0
 
 
 def _exercise_main_cli_workflow(
@@ -331,6 +360,10 @@ def _exercise_main_cli_workflow(
         return SimpleNamespace(stdout="a.cs\0missed.cs\0docs/reference.md\0")
 
     class Evaluator:
+        def __init__(self, *, readability_model=None, source_scope_policy=None):
+            self.readability_model = readability_model
+            self.source_scope_policy = source_scope_policy
+
         def evaluate_all(self, **kwargs):
             similarity_requests.append(kwargs["compute_semantic_similarity"])
             return {
@@ -467,3 +500,56 @@ def test_invalid_trace_inputs_fail_explicitly(field, value, message):
     inputs[field] = value
     with pytest.raises(ValueError, match=message):
         build_pipeline_metrics(**inputs)
+
+
+def test_clean_output_removes_old_file_trace_before_failed_execution(
+    tmp_path, monkeypatch
+):
+    old_trace = tmp_path / "run.files.csv"
+    old_trace.write_text("old trace", encoding="utf-8")
+    monkeypatch.setattr(experiment, "load_dotenv", lambda *args: None)
+
+    def fail(args):
+        raise ValueError("Execution blocked")
+
+    monkeypatch.setattr(experiment, "_run_experiment", fail)
+    with pytest.raises(ValueError, match="Execution blocked"):
+        experiment.main(
+            [
+                "--issue-url",
+                "https://github.com/example/project/issues/1",
+                "--repo-path",
+                str(tmp_path),
+                "--out-csv",
+                str(tmp_path / "run.csv"),
+                "--out-json",
+                str(tmp_path / "run.json"),
+                "--out-md",
+                str(tmp_path / "run.md"),
+                "--out-log",
+                str(tmp_path / "run.log"),
+                "--clean-output",
+            ]
+        )
+    assert not old_trace.exists()
+
+
+def test_file_trace_output_collision_fails_before_overwriting(tmp_path, monkeypatch):
+    existing = tmp_path / "run.files.csv"
+    existing.write_text("existing JSON", encoding="utf-8")
+    monkeypatch.setattr(experiment, "load_dotenv", lambda *args: None)
+    with pytest.raises(ValueError, match="collides"):
+        experiment.main(
+            [
+                "--issue-url",
+                "https://github.com/example/project/issues/1",
+                "--repo-path",
+                str(tmp_path),
+                "--out-csv",
+                str(tmp_path / "run.csv"),
+                "--out-json",
+                str(existing),
+                "--clean-output",
+            ]
+        )
+    assert existing.read_text(encoding="utf-8") == "existing JSON"

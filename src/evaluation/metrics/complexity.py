@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 
 
-class ComplexityMetricsStrategy:
+class LegacyComplexityMetricsStrategy:
     """Complexity metrics based on lightweight static heuristics."""
 
     @staticmethod
@@ -76,3 +76,18 @@ class ComplexityMetricsStrategy:
             "cognitive_complexity": self.cognitive_complexity(code),
             "cyclomatic_complexity": self.cyclomatic_complexity(code),
         }
+
+
+class ComplexityMetricsStrategy:
+    """Language-aware, file-separated function metrics; no lexical fallback."""
+
+    def compute(self, code: str, filename: str = "snippet.py") -> dict:
+        from src.evaluation.metrics.source_metrics import measure_complexity
+
+        return measure_complexity({filename: code})
+
+    def cyclomatic_complexity(self, code: str, filename: str = "snippet.py") -> int:
+        return self.compute(code, filename)["cyclomatic_complexity"]
+
+    def cognitive_complexity(self, code: str, filename: str = "snippet.py") -> int:
+        return self.compute(code, filename)["cognitive_complexity"]

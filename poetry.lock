@@ -808,6 +808,25 @@ test-full = ["adlfs", "aiohttp (!=4.0.0a0,!=4.0.0a1)", "cloudpickle", "dask", "d
 tqdm = ["tqdm"]
 
 [[package]]
+name = "github-copilot-sdk"
+version = "1.0.23"
+description = "Python SDK for GitHub Copilot CLI"
+optional = false
+python-versions = ">=3.11"
+groups = ["main"]
+files = [
+    {file = "github_copilot_sdk-1.0.23-py3-none-any.whl", hash = "sha256:dd50c74550c42437c55185c2b862ca758548c66ddfe6b0ade1cb1be5bd05c7a7"},
+]
+
+[package.dependencies]
+python-dateutil = ">=2.9.0.post0"
+pydantic = ">=2.11"
+httpx = ">=0.24.0"
+
+[package.extras]
+telemetry = ["opentelemetry-api (>=1.0.0)"]
+
+[[package]]
 name = "h11"
 version = "0.16.0"
 description = "A pure-Python, bring-your-own-I/O implementation of HTTP/1.1"
@@ -1257,6 +1276,25 @@ files = [
     {file = "kiwisolver-1.4.9-pp311-pypy311_pp73-win_amd64.whl", hash = "sha256:fb940820c63a9590d31d88b815e7a3aa5915cad3ce735ab45f0c730b39547de1"},
     {file = "kiwisolver-1.4.9.tar.gz", hash = "sha256:c3b22c26c6fd6811b0ae8363b95ca8ce4ea3c202d3d0975b2914310ceb1bcc4d"},
 ]
+
+[[package]]
+name = "lizard"
+version = "1.26.1"
+description = "A code analyzer without caring the C/C++ header files. It works with Java, C/C++, JavaScript, Python, Ruby, Swift, Objective C. Metrics includes cyclomatic complexity number etc."
+optional = false
+python-versions = "*"
+groups = ["main"]
+files = [
+    {file = "lizard-1.26.1-py2.py3-none-any.whl", hash = "sha256:344e2bfb1b41d31207223ba844fac1f84da80053edf901b3df4ee051b152d0f5"},
+]
+
+[package.dependencies]
+pathspec = "*"
+pygments = "*"
+
+[package.source]
+type = "url"
+url = "https://mirrors.aliyun.com/pypi/packages/6f/c8/c4af1e2aeb2fa71495684c64d491a8b9713344f0eeb3884ccfefc7569d2f/lizard-1.26.1-py2.py3-none-any.whl"
 
 [[package]]
 name = "logging"
@@ -1996,6 +2034,31 @@ test = ["hypothesis (>=6.46.1)", "pytest (>=7.3.2)", "pytest-xdist (>=2.2.0)"]
 xml = ["lxml (>=4.9.2)"]
 
 [[package]]
+name = "pathspec"
+version = "1.1.1"
+description = "Utility library for gitignore style pattern matching of file paths."
+optional = false
+python-versions = ">=3.9"
+groups = ["main"]
+files = [
+    {file = "pathspec-1.1.1-py3-none-any.whl", hash = "sha256:a00ce642f577bf7f473932318056212bc4f8bfdf53128c78bbd5af0b9b20b189"},
+]
+
+[package.dependencies]
+google-re2 = {version = ">=1.1", optional = true, markers = "extra == \"re2\""}
+hyperscan = {version = ">=0.7", optional = true, markers = "extra == \"hyperscan\""}
+typing-extensions = {version = ">=4", optional = true, markers = "extra == \"optional\""}
+
+[package.extras]
+hyperscan = ["hyperscan (>=0.7)"]
+optional = ["typing-extensions (>=4)"]
+re2 = ["google-re2 (>=1.1)"]
+
+[package.source]
+type = "url"
+url = "https://mirrors.aliyun.com/pypi/packages/f1/d9/7fb5aa316bc299258e68c73ba3bddbc499654a07f151cba08f6153988714/pathspec-1.1.1-py3-none-any.whl"
+
+[[package]]
 name = "pillow"
 version = "12.0.0"
 description = "Python Imaging Library (fork)"
@@ -2319,7 +2382,7 @@ version = "2.19.2"
 description = "Pygments is a syntax highlighting package written in Python."
 optional = false
 python-versions = ">=3.8"
-groups = ["dev"]
+groups = ["main", "dev"]
 files = [
     {file = "pygments-2.19.2-py3-none-any.whl", hash = "sha256:86540386c03d588bb81d44bc3928634ff26449851e99741617ecb9037ee5ec0b"},
     {file = "pygments-2.19.2.tar.gz", hash = "sha256:636cb2477cec7f8952536970bc533bc43743542f70392ae026374600add5b887"},
@@ -3591,25 +3654,7 @@ h11 = ">=0.8"
 [package.extras]
 standard = ["colorama (>=0.4) ; sys_platform == \"win32\"", "httptools (>=0.6.3)", "python-dotenv (>=0.13)", "pyyaml (>=5.1)", "uvloop (>=0.15.1) ; sys_platform != \"win32\" and sys_platform != \"cygwin\" and platform_python_implementation != \"PyPy\"", "watchfiles (>=0.13)", "websockets (>=10.4)"]
 
-[[package]]
-name = "github-copilot-sdk"
-version = "1.0.23"
-description = "Python SDK for GitHub Copilot CLI"
-optional = false
-python-versions = ">=3.11"
-groups = ["main"]
-files = [
-    {file = "github_copilot_sdk-1.0.23-py3-none-any.whl", hash = "sha256:dd50c74550c42437c55185c2b862ca758548c66ddfe6b0ade1cb1be5bd05c7a7"},
-]
-
-[package.dependencies]
-python-dateutil = ">=2.9.0.post0"
-pydantic = ">=2.11"
-httpx = ">=0.24.0"
-
-[package.extras]
-telemetry = ["opentelemetry-api (>=1.0.0)"]
 [metadata]
 lock-version = "2.1"
 python-versions = "<3.14,>=3.11"
-content-hash = "95d85ba6ac958498bf7804cfceaa58b6a428a2502cfc5d342b8a007ea1a0dd1d"
+content-hash = "0fc58d5a239940f779298c0e3eaee2f0af9c6073c8dc87f18ba9d52b9421b816"

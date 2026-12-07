@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import math
 from datetime import datetime
 from pathlib import PurePosixPath
@@ -16,6 +17,40 @@ UnitInterval = Annotated[float, Field(ge=0, le=1)]
 
 class MetricModel(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+
+
+class MeasuredSource(MetricModel):
+    source: str
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+    @model_validator(mode="after")
+    def verified_hash(self) -> MeasuredSource:
+        if hashlib.sha256(self.source.encode("utf-8")).hexdigest() != self.sha256:
+            raise ValueError("Measurement source hash does not match its text.")
+        return self
+
+
+class MeasurementSnapshot(MetricModel):
+    version: Literal["measurement-sources-v1"] = "measurement-sources-v1"
+    base_commit: str = Field(pattern=r"^[a-f0-9]{40}$")
+    before: dict[str, MeasuredSource] = Field(min_length=1)
+    after: dict[str, MeasuredSource] = Field(min_length=1)
+    baseline_status: dict[str, str]
+
+    @model_validator(mode="after")
+    def matching_scope(self) -> MeasurementSnapshot:
+        if self.before.keys() != self.after.keys():
+            raise ValueError("Measurement snapshots require identical before/after paths.")
+        if self.before.keys() != self.baseline_status.keys():
+            raise ValueError("Every measurement path requires baseline provenance.")
+        for name in self.before:
+            path = PurePosixPath(name)
+            if (
+                "\\" in name or ":" in name or path.is_absolute()
+                or ".." in path.parts or str(path) != name or name == "."
+            ):
+                raise ValueError("Measurement paths must be canonical repository-relative paths.")
+        return self
 
 
 class StructuralWeights(MetricModel):

@@ -1,4 +1,5 @@
 from pathlib import Path
+from unittest.mock import Mock
 
 from src.evaluation.experiment_metrics import ExperimentMetricsEvaluator
 
@@ -88,7 +89,7 @@ def test_test_pass_rate_from_junit_xml(tmp_path: Path):
     assert result.pass_rate == 0.75
 
 
-def test_buse_weimer_proxy_returns_normalized_score():
+def test_legacy_readability_proxy_returns_normalized_score():
     evaluator = ExperimentMetricsEvaluator()
     code = """
 # short comment
@@ -96,7 +97,7 @@ def test_buse_weimer_proxy_returns_normalized_score():
 def add(a, b):
     return a + b
 """
-    score = evaluator.buse_weimer_readability_proxy(code)
+    score = evaluator.legacy_readability_proxy(code)
     assert 0.0 <= score <= 1.0
 
 
@@ -133,6 +134,22 @@ def test_evaluate_all_returns_requested_metric_groups():
     assert "readability" in result
     assert "design_quality" in result
     assert result["intent_adherence"]["test_pass_rate"]["rate"] == 0.75
+
+
+def test_evaluate_all_can_skip_semantic_model_without_faking_a_score(monkeypatch):
+    evaluator = ExperimentMetricsEvaluator()
+    scorer = Mock(side_effect=AssertionError("Must not load CodeBERT."))
+    monkeypatch.setattr(evaluator, "_get_scorer", scorer)
+    result = evaluator.evaluate_all(
+        generated_code="def add(a, b):\n    return a + b",
+        reference_code="def add(a, b):\n    return sum((a, b))",
+        requirements=["add two numbers"],
+        artifacts="add",
+        compute_semantic_similarity=False,
+    )
+    assert result["intent_adherence"]["semantic_similarity_codebert"] is None
+    assert "complexity" in result
+    scorer.assert_not_called()
 
 
 def test_solid_violation_delta_handles_standard_and_zero_baseline_cases():
