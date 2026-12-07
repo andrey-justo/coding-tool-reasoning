@@ -42,6 +42,7 @@ from src.evaluation.structural_analysis import (
     metric_input,
 )
 from src.experiments.repair_agent_loop import repair_with_agent
+from src.experiments.verification_preflight import run_baseline_preflight
 from src.models.issue_planning import IssueDiscussion
 from src.models.issue_tracking import ParsedIssueUrl
 from src.models.localizer.models import LocalizerResult
@@ -54,6 +55,7 @@ from src.report.experiment_report_writer import (
     write_log_report,
     write_markdown_report,
 )
+from src.service.evidence_io import write_json_atomic
 from src.service.issue_discussion_service import IssueDiscussionService
 from src.service.localizer import RepositoryIssueLocalizer
 from src.service.localizer.strategies.filename import FilenameMatchingStrategy
@@ -951,8 +953,6 @@ async def _run_mcp_workflow(
     checkpoint_path: Path | None = None,
 ) -> dict[str, Any]:
     workspace_root = Path(__file__).resolve().parents[2]
-    from src.experiments.verification_preflight import run_baseline_preflight
-    from src.service.evidence_io import write_json_atomic
     runtime = SweMcpConfig.load(str(workspace_root))
     checkpoint = {
         "version": "workflow-checkpoint-v1", "status": "started",
@@ -2690,7 +2690,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         report = _run_experiment(args)
     except (Exception, KeyboardInterrupt) as error:
-        from src.service.evidence_io import write_json_atomic
         checkpoint_path = out_json.with_suffix(".checkpoint.json")
         checkpoint = (
             json.loads(checkpoint_path.read_bytes()) if checkpoint_path.exists() else {}
@@ -2708,7 +2707,6 @@ def main(argv: list[str] | None = None) -> int:
     out_json.write_text(
         json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8"
     )
-    from src.service.evidence_io import write_json_atomic
     checkpoint_path = out_json.with_suffix(".checkpoint.json")
     if checkpoint_path.exists():
         checkpoint = json.loads(checkpoint_path.read_bytes())
