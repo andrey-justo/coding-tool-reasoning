@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -8,8 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from src.experiments import verification_plan
+from src.experiments.verification_plan import discover_plan
 from src.mcp.tools.verify_testability_gate_tool import VerifyTestabilityGateTool
-from src.models.swe_config import SweMcpConfig
+from src.models.swe_config import SweMcpConfig, VerificationConfig
+from src.service.source_text import write_source
 
 
 def _dummy_registry():
@@ -70,7 +74,6 @@ def test_empty_candidate_uses_declared_selection_and_keeps_real_failure_category
 
     def setup(command, **kwargs):
         if "add" in command:
-            from src.service.source_text import write_source
             write_source(Path(command[-2]) / "Subject.cs", "class Subject {}")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -265,9 +268,6 @@ def test_test_budget_cannot_publish_partial_suite_execution_as_a_pass(monkeypatc
 
 
 def test_discovery_only_exports_portable_plan_without_executing_build_or_tests(monkeypatch, tmp_path):
-    from src.experiments.verification_plan import discover_plan
-    from src.models.swe_config import VerificationConfig
-
     def setup(command, **kwargs):
         assert command[0] == "git"
         if "add" in command:
@@ -320,10 +320,6 @@ def test_declared_selection_never_hides_new_candidate_files(monkeypatch, tmp_pat
 
 
 def test_plan_cli_persists_unresolved_discovery_without_success_fallback(monkeypatch, tmp_path, caplog):
-    import json
-
-    from src.experiments import verification_plan
-
     def unresolved(*args):
         raise ValueError("Multiple verification ecosystems detected.")
 

@@ -19,6 +19,7 @@ from src.experiments.repair_agent_loop import (
     _full_verification_passed,
     repair_with_agent,
 )
+from src.mcp.tools.decide_repair_action_tool import DecideRepairActionTool
 from src.mcp.tools.swe_mcp_tools import SweMcpToolRegistry
 from src.models.swe_config import ToolExecutionConfig
 from src.service.source_identity import source_hash
@@ -143,8 +144,6 @@ async def test_repair_rpc_wait_is_bounded_and_timeout_is_checkpointed(tmp_path):
 
 
 def test_decision_tool_forwards_remaining_budget_to_model_corrections():
-    from src.mcp.tools.decide_repair_action_tool import DecideRepairActionTool
-
     budgets = []
 
     class Client:
