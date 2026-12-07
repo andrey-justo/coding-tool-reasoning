@@ -9,6 +9,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from src.service.evidence_io import write_json_atomic
+
 
 @dataclass(frozen=True)
 class CSharpSourceParser:
@@ -98,8 +100,6 @@ def _parse(parser: CSharpSourceParser, filename: str, source: str) -> dict[str, 
 
 
 def main(argv: list[str] | None = None) -> int:
-    from src.service.evidence_io import write_json_atomic
-
     cli = argparse.ArgumentParser(description="Register a pinned compiler source-metric profile.")
     cli.add_argument("--assembly", required=True, type=Path)
     cli.add_argument("--project", required=True, type=Path)
