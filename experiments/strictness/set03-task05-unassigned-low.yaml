@@ -1,5 +1,5 @@
 schema_version: 1
-campaign_config: ..\campaign.yaml
+campaign_config: ../campaign.yaml
 task_config: null
 job_id: exploratory-v1.strictness.main.set03-task05.r01.original.low
 study: strictness
@@ -13,7 +13,7 @@ issue_url: null
 condition: low
 worker: mcp_supervised
 strictness: 0.2
-runtime_sha256: 86b4a2393d6a4f89620024ddfa5cbbdfa6ad393d861a3a343d9ccc3c06399717
+runtime_sha256: 181fdd0e76ec868fe5ced63b2a63996aa49d2f442ca71e5303f25c17f95d17d3
 status: blocked
 blockers:
 - Subject is unassigned or its registry row is invalid.
