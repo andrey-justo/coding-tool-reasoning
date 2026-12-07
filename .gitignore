@@ -18,7 +18,11 @@ htmlcov/
 .coverage
 
 # Output
-out/
+out/*
 
 # reports for now
 reports/
+
+# Native tool build products
+/tools/**/bin/
+/tools/**/obj/

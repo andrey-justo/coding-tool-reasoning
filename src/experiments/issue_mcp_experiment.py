@@ -51,6 +51,8 @@ from src.report.experiment_report_writer import (
 from src.service.issue_discussion_service import IssueDiscussionService
 from src.service.localizer import RepositoryIssueLocalizer
 
+from src.service.source_text import decode_source, write_source
+
 logger = logging.getLogger(__name__)
 
 
@@ -68,9 +70,10 @@ def _render_with_execution_id(value: str | None, execution_id: str) -> str | Non
 
 
 def _run_git(repo_path: Path, args: list[str]) -> str:
-    return subprocess.check_output(
-        ["git", "-C", str(repo_path), *args], text=True
-    ).strip()
+    output = subprocess.check_output(["git", "-C", str(repo_path), *args])
+    if args and args[0] == "show" and any(":" in value for value in args[1:]):
+        return decode_source(output, label=f"git {' '.join(args)}").text
+    return output.decode("utf-8", errors="strict").strip()
 
 
 def _coerce_json(value: Any) -> Any:
