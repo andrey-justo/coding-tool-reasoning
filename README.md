@@ -479,6 +479,8 @@ npm test --prefix src\report\dashboard_ui
 python -m pytest -o addopts= tests\unit\test_evidence_dashboard.py -q --no-cov
 ```
 
+Frontend files use LF line endings so the recorded build hashes remain valid
+across Windows and Unix Git checkouts.
 The build type-checks TypeScript and creates the self-contained production
 bundle. Commit its regenerated assets with frontend source changes so dashboard
 generation remains Python-only. Existing output folders remain immutable;
