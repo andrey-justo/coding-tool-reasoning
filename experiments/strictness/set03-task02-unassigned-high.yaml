@@ -1,5 +1,5 @@
 schema_version: 1
-campaign_config: ..\campaign.yaml
+campaign_config: ../campaign.yaml
 task_config: null
 job_id: exploratory-v1.strictness.main.set03-task02.r01.original.high
 study: strictness
