@@ -20,6 +20,8 @@ from src.evaluation.metrics.source_scopes import (
     production_sources,
     scope_deltas,
 )
+from src.experiments import metric_replay
+from src.experiments.metric_replay import replay_measurements
 
 
 def test_scopes_preserve_callable_weighting_without_rescoring():
@@ -95,9 +97,6 @@ def test_scope_policy_uses_explicit_roles_and_blocks_incomplete_classification(c
 
 @pytest.mark.parametrize("change", ["overlay", "add", "delete", "unrecorded"])
 def test_whole_project_replay_uses_pinned_git_tree_and_records_presence(tmp_path, monkeypatch, change):
-    from src.experiments import metric_replay
-    from src.experiments.metric_replay import replay_measurements
-
     def git(*args):
         return subprocess.check_output(["git", "-C", str(repo), *args]).decode().strip()
 
@@ -412,8 +411,6 @@ def test_evaluator_separates_prompt_markers_from_source_metrics(caplog):
 def test_source_replay_requires_real_snapshots_and_preserves_input(
     tmp_path, monkeypatch, damage
 ):
-    from src.experiments import metric_replay
-
     before = "class A { int f(int x) { return x; } }"
     after = "class A { int f(int x) { if (x > 0) return x; return 0; } }"
 
