@@ -18,6 +18,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator
 
 from src.models.structural_metrics import MeasurementSnapshot, StructuralComparison
 from src.evaluation.metrics.source_scopes import scope_changes, scope_deltas
+from src.report.evidence_dashboard import frontend_provenance, render_dashboard
 
 METRICS = (
     "cognitive_complexity",
@@ -750,8 +751,6 @@ def findings_markdown(evidence: dict[str, Any], summary: dict[str, Any]) -> str:
 def build_dashboard(
     folder: Path | list[Path], output: Path, **options: Any
 ) -> dict[str, Any]:
-    from src.report.evidence_dashboard import frontend_provenance, render_dashboard
-
     if output.exists():
         raise ValueError(
             "Choose a new output directory; existing evidence is never overwritten."

@@ -8,6 +8,8 @@ from xml.etree import ElementTree
 
 import pytest
 
+from src.evaluation.metrics.source_scopes import SourceScopePolicy, measure_source_files
+from src.evaluation.metrics.structural import compare_structural_metrics
 from src.experiments.evidence_dashboard import (
     Case,
     build_dashboard,
@@ -16,6 +18,8 @@ from src.experiments.evidence_dashboard import (
     main,
     summarize,
 )
+from src.models.structural_metrics import StructuralMetricInput
+from src.report import evidence_dashboard as renderer
 
 
 def write_json(path: Path, data: object) -> Path:
@@ -71,8 +75,6 @@ def report(execution: str = "run-1", issue: int = 1) -> dict:
     }
 
 def test_dashboard_scoped_replay_preserves_lineage_and_does_not_duplicate_report(tmp_path):
-    from src.evaluation.metrics.source_scopes import SourceScopePolicy, measure_source_files
-
     parent = report()
     before = "class A { int f() { return 1; } }"
     after = "class A { int f() { if (true) return 1; return 0; } }"
@@ -419,9 +421,6 @@ def test_multiple_report_folders_merge_by_hash_without_double_counting(tmp_path)
 
 
 def test_recorded_m1_zero_remains_distinct_from_unavailable(tmp_path):
-    from src.evaluation.metrics.structural import compare_structural_metrics
-    from src.models.structural_metrics import StructuralMetricInput
-
     # Arithmetic-only instrument fixture, not a production mapping.
     native = {
         "instrument": "fixture",
@@ -537,8 +536,6 @@ def test_react_payload_cannot_close_the_embedded_json_script(tmp_path):
 def test_missing_react_assets_fail_explicitly_without_a_light_style_fallback(
     tmp_path, monkeypatch
 ):
-    from src.report import evidence_dashboard as renderer
-
     monkeypatch.setattr(renderer, "UI_ROOT", tmp_path / "missing-ui")
     folder = matrix_folder(tmp_path)
     with pytest.raises(ValueError, match="React dashboard assets are missing or stale"):
