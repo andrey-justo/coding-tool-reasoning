@@ -71,7 +71,10 @@ class AzureResponsesClient:
 
         raise TextLLMException("Azure Responses API returned no textual output")
 
-    def chat(self, prompt: str, model: str | None = None, **kwargs) -> str:
+    def chat(self, prompt: str, model: str | None = None, *, request_timeout: float | None = None, **kwargs) -> str:
+        timeout = min(self.timeout, request_timeout) if request_timeout is not None else self.timeout
+        if timeout <= 0:
+            raise ValueError("Request timeout must be positive")
         payload = {
             "model": model or self.default_model,
             "input": [
@@ -89,7 +92,7 @@ class AzureResponsesClient:
                 self.endpoint,
                 headers=self._headers(),
                 json=payload,
-                timeout=(10, self.timeout),
+                timeout=(min(10, timeout), timeout),
                 stream=False,
             )
             resp.raise_for_status()

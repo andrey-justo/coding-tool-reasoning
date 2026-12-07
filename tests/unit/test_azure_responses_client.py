@@ -101,6 +101,15 @@ def test_chat_wraps_timeout_connection_and_request_errors() -> None:
         client.chat("hello")
 
 
+def test_request_budget_caps_http_timeouts_without_changing_client():
+    client = AzureResponsesClient(endpoint="https://example", default_model="gpt", timeout=600)
+    client.session = _FakeSession(response=_FakeResponse({"output_text": "ok"}))
+    assert client.chat("hello", request_timeout=2.5) == "ok"
+    assert client.session.last_post["kwargs"]["timeout"] == (2.5, 2.5)
+    assert "request_timeout" not in client.session.last_post["kwargs"]["json"]
+    assert client.timeout == 600
+
+
 def test_chat_wraps_unexpected_and_preserves_text_exception() -> None:
     client = AzureResponsesClient(endpoint="https://example", default_model="gpt")
 

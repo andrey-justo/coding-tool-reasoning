@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import json
 import logging
 import time
 from contextlib import AsyncExitStack
@@ -14,7 +15,11 @@ from uuid import uuid4
 
 from copilot import CopilotClient
 from copilot.generated.rpc import PermissionDecisionReject
-from copilot.session_events import AssistantMessageData, SessionEvent
+from copilot.session_events import (
+    AssistantMessageData,
+    AssistantUsageData,
+    SessionEvent,
+)
 
 from src.errors.TextLLMException import TextLLMException
 
@@ -137,7 +142,10 @@ class CopilotSDKClient:
                 runtime, _runtime = _runtime, None
                 runtime.close()
 
-    def chat(self, prompt: str, model: str | None = None, **kwargs) -> str:
+    def chat(self, prompt: str, model: str | None = None, *, request_timeout: float | None = None, **kwargs) -> str:
+        timeout = min(self.timeout, request_timeout) if request_timeout is not None else self.timeout
+        if timeout <= 0:
+            raise ValueError("Request timeout must be positive")
         if kwargs:
             logger.warning(
                 "Copilot SDK does not apply these generation controls: %s. "
@@ -156,9 +164,9 @@ class CopilotSDKClient:
         try:
             response = _get_runtime().run(
                 lambda client, directory: self._chat(
-                    prompt, selected_model, client, directory
+                    prompt, selected_model, client, directory, timeout, request_id
                 ),
-                timeout=self.timeout,
+                timeout=timeout,
             )
             logger.info(
                 "Copilot request %s completed in %.2fs (response_chars=%s)",
@@ -168,21 +176,46 @@ class CopilotSDKClient:
             )
             return response
         except TimeoutError as exc:
+            logger.error("Copilot request %s failed after %.2fs: timeout", request_id, time.monotonic() - started)
             raise TextLLMException(
-                f"Copilot SDK request failed: timeout after {self.timeout}s"
+                f"Copilot SDK request failed: timeout after {timeout}s"
             ) from exc
         except (OSError, RuntimeError, ValueError) as exc:
+            logger.error("Copilot request %s failed after %.2fs: %s", request_id, time.monotonic() - started, type(exc).__name__)
             raise TextLLMException(f"Copilot SDK request failed: {exc}") from exc
+        except TextLLMException:
+            logger.error("Copilot request %s failed after %.2fs: no final text", request_id, time.monotonic() - started)
+            raise
 
     async def _chat(
-        self, prompt: str, model: str, client: CopilotClient, working_directory: str
+        self, prompt: str, model: str, client: CopilotClient, working_directory: str,
+        timeout: float, request_id: str,
     ) -> str:
         for attempt in range(1, 3):
             final_text: str | None = None
             phases: set[str] = set()
+            usage_events: set[str] = set()
 
             def observe(event: SessionEvent) -> None:
                 nonlocal final_text
+                if isinstance(event.data, AssistantUsageData):
+                    identity = str(event.id)
+                    if identity not in usage_events:
+                        usage_events.add(identity)
+                        data = event.data
+                        logger.info("Copilot usage %s", json.dumps({
+                            "request_id": request_id, "attempt": attempt,
+                            "event_id": identity, "requested_model": model,
+                            "reported_model": data.model,
+                            "input_tokens": data.input_tokens,
+                            "output_tokens": data.output_tokens,
+                            "cache_read_tokens": data.cache_read_tokens,
+                            "cache_write_tokens": data.cache_write_tokens,
+                            "sdk_reported_cost": data.cost,
+                            "cost_unit": "SDK-reported; not established as currency",
+                            "duration_seconds": data.duration.total_seconds() if data.duration is not None else None,
+                        }, allow_nan=False))
+                    return
                 if event.agent_id or not isinstance(event.data, AssistantMessageData):
                     return
                 data = event.data
@@ -223,7 +256,7 @@ class CopilotSDKClient:
                 enable_session_store=False,
                 mcp_servers={},
             ) as session:
-                response = await session.send_and_wait(prompt, timeout=self.timeout)
+                response = await session.send_and_wait(prompt, timeout=timeout)
                 if response is not None:
                     observe(response)
                 if final_text is not None:

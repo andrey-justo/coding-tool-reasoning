@@ -228,6 +228,12 @@ class ToolExecutionConfig(BaseModel):
     repair_concurrency: int = Field(default=3, ge=1, le=8)
 
 
+class StructuredResponseConfig(BaseModel):
+    allow_json_fence: bool = True
+    max_corrections: int = Field(default=1, ge=0, le=3)
+
+
+
 class VerificationCommandOverrideConfig(BaseModel):
     """Explicit build/test command override for one language."""
 
@@ -384,6 +390,9 @@ class SweMcpConfig(BaseModel):
     workflow: WorkflowConfig = Field(default_factory=WorkflowConfig)
     concern_assets: ConcernAssetsConfig = Field(default_factory=ConcernAssetsConfig)
     execution: ToolExecutionConfig = Field(default_factory=ToolExecutionConfig)
+    structured_responses: StructuredResponseConfig = Field(
+        default_factory=StructuredResponseConfig
+    )
     verification: VerificationConfig = Field(default_factory=VerificationConfig)
     localizer: LocalizerConfig = Field(default_factory=LocalizerConfig)
     semantic_index: SemanticIndexConfig = Field(default_factory=SemanticIndexConfig)

@@ -45,6 +45,14 @@ def test_chat_returns_content(client):
     mock_post.assert_called_once()
 
 
+def test_request_budget_caps_http_timeout_without_entering_model_payload(client):
+    with patch.object(client.session, "post", return_value=_mock_response("ok")) as post:
+        assert client.chat("prompt", request_timeout=2.5) == "ok"
+    assert post.call_args.kwargs["timeout"] == (2.5, 2.5)
+    assert "request_timeout" not in post.call_args.kwargs["json"]
+    assert client.timeout == 30
+
+
 def test_chat_uses_default_model_when_model_none(client):
     with patch.object(
         client.session, "post", return_value=_mock_response("ok")
