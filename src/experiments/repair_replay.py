@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import hashlib
 import json
+import math
 import os
+import time
 from pathlib import Path
 from typing import Any
 
@@ -19,10 +22,25 @@ from src.experiments.repair_agent_loop import (
 )
 from src.mcp.swe_mcp_server import SweMcpServerContextProvider
 from src.mcp.tools.swe_mcp_tools import SweMcpToolRegistry
+from src.models.structural_metrics import MeasurementSnapshot
+from src.service.evidence_io import write_json_atomic
 from src.service.source_identity import sources_fingerprint
 
 
-def load_frozen_candidate(report: dict[str, Any]) -> dict[str, str]:
+def load_frozen_candidate(
+    report: dict[str, Any], *, source: str = "initial_apply"
+) -> dict[str, str]:
+    if source == "final_snapshot":
+        snapshot = MeasurementSnapshot.model_validate(report.get("measurement_snapshot"))
+        if (
+            snapshot.base_commit != report["subject"]["base_ref"]
+            or set(snapshot.after) != set(report["subject"]["target_files"])
+            or any("failed" in status for status in snapshot.baseline_status.values())
+        ):
+            raise ValueError("Final source snapshot differs from report baseline/scope.")
+        return {path: item.source for path, item in snapshot.after.items()}
+    if source != "initial_apply":
+        raise ValueError("Unknown replay source mode.")
     sources: dict[str, str] = {}
     for path in report["subject"]["target_files"]:
         canonical = canonical_source_path(path)
@@ -49,14 +67,18 @@ def run_repair_replay(
     candidate_attempt: int | None = None,
     mode: str = "loop",
     concurrency: int = 3,
+    source: str = "initial_apply",
 ) -> dict[str, Any]:
     if report_path.resolve() == output_path.resolve():
         raise ValueError("Replay output must not overwrite its source report.")
-    if not 0 <= max_attempts <= 25 or timeout_seconds <= 0 or max_seconds <= 0:
+    if (
+        not 0 <= max_attempts <= 25 or timeout_seconds <= 0
+        or max_seconds <= 0 or not math.isfinite(max_seconds)
+    ):
         raise ValueError("Replay resource budgets are invalid.")
     raw = report_path.read_bytes()
     report = json.loads(raw)
-    sources = load_frozen_candidate(report)
+    sources = load_frozen_candidate(report, source=source)
     initial_generated_sources = dict(sources)
     source_digest = hashlib.sha256(raw).hexdigest()
     provenance: dict[str, Any] = {
@@ -65,6 +87,8 @@ def run_repair_replay(
         "compile_only": not run_tests,
         "verification_scope": "full",
         "repair_mode": mode,
+        "source_mode": source,
+        "input_candidate_sha256": sources_fingerprint(sources),
     }
     if candidate_report is not None:
         if candidate_report.resolve() == output_path.resolve():
@@ -146,13 +170,14 @@ def run_repair_replay(
                     content=[TextContent(type="text", text=json.dumps(response))]
                 )
 
-        def verify(candidate: dict[str, str]) -> dict[str, Any]:
+        def verify(candidate: dict[str, str], remaining: float | None = None) -> dict[str, Any]:
             return registry.verify_testability_gate(
                 repo_path=subject["repo_path"],
                 base_ref=subject["base_ref"],
                 generated_code_by_file=candidate,
                 timeout_seconds=timeout_seconds,
                 compile_only=not run_tests,
+                **({"total_timeout_seconds": remaining} if remaining is not None else {}),
             )
 
         baseline = verify(dict(sources))
@@ -194,7 +219,7 @@ def run_repair_replay(
                 result["stopped_reason"] = (
                     "Model-selected snapshot verified and retained."
                 )
-            output_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
+            write_json_atomic(output_path, result)
 
         persist(baseline, retained, [])
         with _base_ref_worktree(
@@ -202,8 +227,13 @@ def run_repair_replay(
         ) as context_repo:
 
             async def execute():
+                deadline = time.monotonic() + max_seconds
+
                 async def run_gate(candidate):
-                    return await asyncio.to_thread(verify, candidate)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise TimeoutError("Repair replay verification budget exhausted.")
+                    return await asyncio.to_thread(verify, candidate, remaining)
 
                 return await repair_with_agent(
                     session=ReplaySession(),
@@ -221,6 +251,9 @@ def run_repair_replay(
                     mode=mode,
                     concurrency=concurrency,
                     initial_generated_sources=initial_generated_sources,
+                    checkpoint_path=output_path.with_suffix(".checkpoint.json"),
+                    checkpoint_metadata={"source_report_sha256": source_digest,
+                                         "source_mode": source},
                 )
 
             asyncio.run(execute())
@@ -230,3 +263,34 @@ def run_repair_replay(
             os.environ.pop("DEFAULT_MODEL", None)
         else:
             os.environ["DEFAULT_MODEL"] = previous_model
+
+
+def main(argv: list[str] | None = None) -> int:
+    cli = argparse.ArgumentParser(description="Verify or repair an immutable saved candidate.")
+    cli.add_argument("--report", type=Path, required=True)
+    cli.add_argument("--output", type=Path, required=True)
+    cli.add_argument("--source", choices=["final_snapshot", "initial_apply"], default="final_snapshot")
+    cli.add_argument("--max-attempts", type=int, default=0)
+    cli.add_argument("--timeout-seconds", type=int, default=300)
+    cli.add_argument("--max-seconds", type=float, default=300)
+    cli.add_argument("--model")
+    cli.add_argument("--compile-only", action="store_true")
+    cli.add_argument("--mode", choices=["loop", "tree"], default="loop")
+    cli.add_argument("--concurrency", type=int, default=3)
+    cli.add_argument("--candidate-report", type=Path)
+    cli.add_argument("--candidate-attempt", type=int)
+    args = cli.parse_args(argv)
+    if args.output.exists():
+        cli.error("--output must not already exist.")
+    result = run_repair_replay(
+        report_path=args.report, output_path=args.output, source=args.source,
+        max_attempts=args.max_attempts, timeout_seconds=args.timeout_seconds,
+        max_seconds=args.max_seconds, model=args.model, run_tests=not args.compile_only,
+        mode=args.mode, concurrency=args.concurrency,
+        candidate_report=args.candidate_report, candidate_attempt=args.candidate_attempt,
+    )
+    return 0 if result["full_build_and_tests_passed"] else 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
