@@ -13,7 +13,7 @@ issue_url: https://github.com/autofac/Autofac/issues/1493
 condition: medium
 worker: mcp_supervised
 strictness: 0.5
-runtime_sha256: 12cfb328b32a5275972da78d78f7c73c3016875b6a8a05b39efb5d94bcf667dd
+runtime_sha256: 34f10b905640af623fae36540b371cb56fc26945f6c0a58cce02265170b3ae85
 status: blocked
 blockers:
 - AI-tool use approval has not been recorded.

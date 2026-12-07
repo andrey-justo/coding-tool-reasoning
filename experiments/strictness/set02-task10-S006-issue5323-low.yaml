@@ -13,7 +13,7 @@ issue_url: https://github.com/nunit/nunit/issues/5323
 condition: low
 worker: mcp_supervised
 strictness: 0.2
-runtime_sha256: a6750d8ab0286830d79c00859065d366e5a3d8f2a9c651e7d10d3f0dd2d0e82f
+runtime_sha256: 181fdd0e76ec868fe5ced63b2a63996aa49d2f442ca71e5303f25c17f95d17d3
 status: blocked
 blockers:
 - AI-tool use approval has not been recorded.

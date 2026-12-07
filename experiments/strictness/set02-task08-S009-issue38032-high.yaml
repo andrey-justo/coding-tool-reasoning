@@ -13,7 +13,7 @@ issue_url: https://github.com/dotnet/efcore/issues/38032
 condition: high
 worker: mcp_supervised
 strictness: 0.8
-runtime_sha256: 55f9451280f37971be49ee9cf5da17e142bed0dc917bf1165873fa4a6915d4c4
+runtime_sha256: d7305955059cea7d05022b10cf9396c27a73c09a6ded9ec3360ffa3f4768dee6
 status: blocked
 blockers:
 - AI-tool use approval has not been recorded.
