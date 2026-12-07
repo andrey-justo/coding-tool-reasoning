@@ -9,6 +9,7 @@ from src.models.utility_decisions import SemanticReview
 from src.service.localizer.ast.tree_sitter_symbol_extractor import (
     TreeSitterSymbolExtractor,
 )
+from src.service.source_text import normalize_transport_bom
 from src.service.utility_llm_service import UtilityLlmService
 
 
@@ -73,11 +74,7 @@ class SyntaxValidator:
         code.
         """
 
-        if value.startswith("\ufeff"):
-            return value[1:]
-        if value.startswith("ï»¿"):
-            return value[3:]
-        return value
+        return normalize_transport_bom(value)
 
     @staticmethod
     def _excerpt(source_lines: list[str], line: int) -> str:
@@ -104,7 +101,12 @@ class SyntaxValidator:
             )
 
         source = self.normalize_transport_bom(source)
-        source_bytes = source.encode("utf-8", errors="ignore")
+        try:
+            source_bytes = source.encode("utf-8", errors="strict")
+        except UnicodeError as error:
+            return SyntaxValidationResult(
+                available=True, valid=False, language_suffix=suffix, error=str(error),
+            )
         try:
             tree = parser.parse(source_bytes)
         except Exception as exc:

@@ -24,20 +24,34 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from src.evaluation.experiment_metrics import ExperimentMetricsEvaluator
+from src.evaluation.metrics.structural import (
+    canonical_hash,
+    compare_structural_metrics,
+    source_hash,
+    validate_metric_sources,
+)
 from src.evaluation.sonarqube_client import SonarIssueQuery, SonarQubeClient
+from src.evaluation.structural_analysis import (
+    StructuralAnalysisConfig,
+    collect_reports,
+    discover_analyzers,
+    metric_input,
+)
+from src.experiments.repair_agent_loop import repair_with_agent
+from src.models.issue_planning import IssueDiscussion
 from src.models.issue_tracking import ParsedIssueUrl
 from src.models.localizer.models import LocalizerResult
 from src.models.swe_config import SweMcpConfig, ToolExecutionConfig
-from src.models.issue_planning import IssueDiscussion
-from src.service.issue_discussion_service import IssueDiscussionService
 from src.report.experiment_report_writer import (
     metrics_rows,
     write_csv_report,
     write_log_report,
     write_markdown_report,
 )
+from src.service.issue_discussion_service import IssueDiscussionService
 from src.service.localizer import RepositoryIssueLocalizer
-from src.experiments.repair_agent_loop import repair_with_agent
+
+from src.service.source_text import decode_source, write_source
 
 logger = logging.getLogger(__name__)
 
@@ -56,9 +70,10 @@ def _render_with_execution_id(value: str | None, execution_id: str) -> str | Non
 
 
 def _run_git(repo_path: Path, args: list[str]) -> str:
-    return subprocess.check_output(
-        ["git", "-C", str(repo_path), *args], text=True
-    ).strip()
+    output = subprocess.check_output(["git", "-C", str(repo_path), *args])
+    if args and args[0] == "show" and any(":" in value for value in args[1:]):
+        return decode_source(output, label=f"git {' '.join(args)}").text
+    return output.decode("utf-8", errors="strict").strip()
 
 
 def _coerce_json(value: Any) -> Any:
@@ -1375,11 +1390,75 @@ def _localize_at_base_ref(
             )
 
 
+def _evaluate_structural_block(
+    config_path: str | None,
+    repo_path: Path,
+    base_ref: str,
+    original: dict[str, str],
+    modified: dict[str, str],
+    log_lines: list[str],
+    registered_config: StructuralAnalysisConfig | None = None,
+) -> dict[str, Any]:
+    if not config_path:
+        return {
+            "status": "not-run",
+            "reason": "No pre-registered structural analysis configuration supplied.",
+        }
+    path = Path(config_path).resolve()
+    config = registered_config or StructuralAnalysisConfig.model_validate_json(path.read_text(encoding="utf-8"))
+    if set(original) != set(modified):
+        raise ValueError("M-1 requires identical before/after target paths.")
+    if any(
+        Path(name).is_absolute() or ".." in Path(name).parts or ":" in name or "\\" in name
+        for name in original
+    ):
+        raise ValueError("M-1 targets must be canonical repository-relative paths.")
+    collected = []
+    discovery = []
+    for stage, sources in (("before", original), ("after", modified)):
+        with _base_ref_worktree(repo_path, base_ref, log_lines) as worktree:
+            if worktree is None:
+                raise RuntimeError("Cannot materialize an isolated source snapshot for M-1.")
+            if stage == "before":
+                discovery = discover_analyzers(worktree)
+            for name, source in sources.items():
+                target = worktree / name
+                if not target.resolve().is_relative_to(worktree.resolve()) or target.is_symlink():
+                    raise ValueError(f"M-1 target resolves outside its isolated source scope: {name}")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(source, encoding="utf-8", newline="")
+            collected.append(collect_reports(config, stage, worktree, sources, path.parent))
+    inputs = metric_input(config, collected[0], collected[1])
+    validate_metric_sources(inputs, original, modified)
+    comparison = compare_structural_metrics(inputs)
+    log_lines.append(f"M-1 structural effectiveness: {comparison.effectiveness_verdict}.")
+    return {
+        "status": "ok",
+        "discovery": discovery,
+        "registration_sha256": canonical_hash(config.model_dump(mode="json")),
+        "selection": [
+            analyzer.model_dump(include={
+                "instrument", "kind", "enabled", "expected_version",
+                "ruleset_id", "ruleset_version", "timeout_seconds",
+            })
+            for analyzer in config.analyzers
+        ],
+        "comparison": comparison.model_dump(mode="json"),
+    }
+
+
 def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
     log_lines: list[str] = []
     run_started = datetime.now(timezone.utc).isoformat()
 
     repo_path = Path(args.repo_path).resolve()
+    structural_config_path = getattr(args, "structural_analysis_config", None)
+    registered_structural_config = (
+        StructuralAnalysisConfig.model_validate_json(
+            Path(structural_config_path).read_text(encoding="utf-8")
+        )
+        if structural_config_path else None
+    )
     parsed_issue = _parse_issue_url(args.issue_url)
 
     token = args.github_token or os.getenv("GITHUB_TOKEN")
@@ -1405,6 +1484,12 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
         cutoff=getattr(args, "issue_context_cutoff", None),
     )
     issue_prompt = IssueDiscussionService.render(discussion)
+    task_prompt = None
+    if getattr(args, "task_prompt_file", None):
+        task_prompt = Path(args.task_prompt_file).read_bytes().decode("utf-8")
+        if not task_prompt.strip():
+            raise ValueError("An explicit task prompt must not be empty.")
+        issue_prompt = f"Task wording:\n{task_prompt}\n\nIssue evidence:\n{issue_prompt}"
     log_lines.extend(discussion.notes)
     logger.info(
         "Issue evidence selected: %s sources, %s omitted comments, %s omitted blocks",
@@ -1658,6 +1743,22 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
 
     evaluator = ExperimentMetricsEvaluator()
 
+    structural = _evaluate_structural_block(
+        structural_config_path,
+        repo_path, base_ref,
+        {path: original_code_by_file[path] for path in target_files},
+        {path: generated_code_by_file[path] for path in target_files},
+        log_lines,
+        registered_config=registered_structural_config,
+    )
+    if structural["status"] == "ok":
+        comparison = structural["comparison"]
+        mcp_payload["judgement"].update(
+            objective_metrics=comparison,
+            effectiveness_verdict=comparison["effectiveness_verdict"],
+            objective_metrics_reason=comparison["rationale"],
+        )
+
     solid_delta_payload: dict[str, Any] | None = None
     if args.sonar_url and args.sonar_token and args.sonar_project_key:
         try:
@@ -1817,6 +1918,11 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
             "apply_outcome_counts": _count_apply_outcomes(apply_results),
         },
         "run_config": {
+            "swe_runtime": {
+                "sha256": canonical_hash(config.model_dump(mode="json")),
+                "judge_strictness": config.judging.strictness,
+                "task_prompt_sha256": source_hash(task_prompt) if task_prompt is not None else None,
+            },
             "auto_repair": {
                 "controller": "llm",
                 "mode": repair_execution.repair_mode,
@@ -1833,9 +1939,10 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
             "llm": {
                 "model": args.model,
                 "endpoint": args.model_endpoint,
-                "temperature": args.temperature,
-                "seed": args.seed,
-                "notes": "Model and endpoint are passed through env vars to MCP tools.",
+                "temperature": None if getattr(args, "sampling_controls_unavailable", False) else args.temperature,
+                "seed": None if getattr(args, "sampling_controls_unavailable", False) else args.seed,
+                "sampling_control_status": "unsupported" if getattr(args, "sampling_controls_unavailable", False) else "requested-not-independently-verified",
+                "notes": "Model and endpoint are passed through env vars to MCP tools. Unsupported sampling controls are not experimental controls.",
             },
             "mcp_server": {
                 "command": mcp_payload["server"]["command"],
@@ -1911,6 +2018,7 @@ def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
         "metrics": {
             "design_quality": {
                 "solid_violation_delta": solid_delta_payload,
+                "structural": structural,
             },
             "original": original_metrics,
             "modified": modified_metrics,
@@ -1928,6 +2036,13 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Run generic MCP issue experiment")
     parser.add_argument("--issue-url", required=True, help="GitHub issue URL")
     parser.add_argument("--repo-path", required=True, help="Local repository path")
+    parser.add_argument("--swe-config", help="Explicit SWE runtime snapshot shared with the MCP subprocess.")
+    parser.add_argument("--task-prompt-file", help="Human-authored task wording added to the same issue evidence.")
+    parser.add_argument("--sampling-controls-unavailable", action="store_true", help="Report seed/temperature as unsupported, not controlled experimental parameters.")
+    parser.add_argument(
+        "--structural-analysis-config",
+        help="Pre-registered JSON protocol and analyzer configuration for M-1. Omission explicitly records not-run.",
+    )
     parser.add_argument(
         "--candidate-files",
         default="",
@@ -2128,6 +2243,11 @@ def main(argv: list[str] | None = None) -> int:
     load_dotenv(workspace_root / ".env")
     parser = _build_parser()
     args = parser.parse_args(argv)
+    if args.swe_config:
+        runtime_path = Path(args.swe_config).resolve()
+        if not runtime_path.is_file():
+            raise FileNotFoundError(f"Explicit SWE configuration is missing: {runtime_path}")
+        os.environ["SWE_MCP_CONFIG_PATH"] = str(runtime_path)
 
     execution_id = args.execution_id or _default_execution_id()
     args.execution_id = execution_id
