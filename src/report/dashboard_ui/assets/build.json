@@ -1,0 +1,16 @@
+{
+  "sha256": {
+    "package.json": "c953284b193bea090849ef6a7e8c4ee4ca31ffae0b58e1e888d3385f66d53c5c",
+    "package-lock.json": "6023a4508e3c57c39bfed5c37ad21bfbfb0b55f946c7674cc49595e179e3696f",
+    "tsconfig.json": "0c297de5e8a9a210f8dac5853a740941fd9049416a05c8e12d3405dc90c24117",
+    "build.mjs": "4acecf388fa7ac012fd1483e413e490548aebbfe8114e90e5b4cbb84d1e3c3c0",
+    "src/main.tsx": "3868e7a0460fb1aa6f658c563ad8490766f8eaf56e2e6d426de69dae28ebd79b",
+    "src/metrics.ts": "f8603f17c583d5b91c11d7ee2e0a0d319460d4503df6e230d8280f8435743682",
+    "src/types.ts": "7eecc12d290efbcb6008979af8072bda16d72c767b5099e43376d1af1a352ebf",
+    "src/assets.d.ts": "9be7ea778895c94059af08e9d0386027594def4a9cd488504959de7fa7bd3590",
+    "src/styles.css": "6af46339696c208007429f9e45da1f757e248a9ecf1e0b6177021e82d4cd20ff",
+    "assets/dashboard.js": "baf4bc6ec1eca306e6cd8b8c78b149950021acd59e3ead01055c0c70814d7b80",
+    "assets/dashboard.css": "d732e35f0751cca17a04284e6b3d7a7b6bb5c24036dae5cdf80386c82a8af594",
+    "assets/THIRD_PARTY_LICENSES.txt": "759f02b5afb6ca84446d9c811992e8a7709c4a9a145aad5544e84959a2aacfa0"
+  }
+}

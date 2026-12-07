@@ -247,6 +247,7 @@ provenance separately from LLM judgment and build/test gates.
 See [the M-1 specification](docs/requirements/metrics.md) for formulas, schemas,
 collector requirements and the evidence-only CLI usable as a CI regression gate.
 Production rule mappings still need pre-registration; test fixtures are synthetic.
+
 #### Required measurement and metrics-only replay
 
 For an explicitly exploratory batch without a qualified M-1 configuration,
@@ -378,6 +379,119 @@ comparison layer records any obsolete preparation gaps retired using actual
 bound compiler references, without deleting the original evidence.
 Construct calibration remains separate from instrument implementation; no
 official M-1 mapping, weights or RQ changed.
+
+### Offline evidence dashboard and grouped findings
+
+Generate a configurable dashboard from one or more folders of saved experiments:
+
+```powershell
+python -m src.experiments.evidence_dashboard --experiments-dir reports out\studies --output-dir out\dashboards\my-study --grouping out\studies\sonnet-legacy-java5-log-recovery-20261201\analysis\grouping.json
+```
+
+Or reproduce the existing frozen M-1 representation:
+
+```powershell
+python -m src.experiments.evidence_dashboard --experiments-dir out\studies\p2-m1-representation-20261201 --output-dir out\dashboards\my-matrix
+```
+
+Open the generated `dashboard.html` in a browser. Its prebuilt React components
+work offline with a dark theme and **Overview**, **Findings** and **Experiments**
+tabs. Append `#findings` to open the interactive review workspace directly.
+Language/verification cohort filters apply across tabs; Findings adds indicator,
+grouping and issue-weighting controls, clickable chart/table drill-downs,
+sortable report details, filtered CSV exports and native before/after review.
+Native details follow the report drill-down. Chart exports preserve their
+current selection. `findings.md` is supplementary, not the primary findings UI.
+`findings.json` and `groups.csv` provide the corresponding evidence summary.
+`evidence.json` and `manifest.json` retain normalized records and SHA-256 provenance.
+
+- `--input-format auto` selects `matrix.json` directly inside a single input
+  folder when present; otherwise it recursively recognizes full reports by
+  their `metrics.original`/`metrics.modified` schema. Use `reports` or `matrix`
+  to override. Multiple input folders are supported in report mode.
+- Exact byte-identical report copies are excluded; repeated runs of an issue
+  are not independent candidates. Issue-balanced fractions average within-issue
+  direction fractions, including missing values; they are descriptive only.
+- `--grouping` imports existing task/growth classifications by report hash.
+  Without classification evidence, task intent remains unknown. Comparable
+  captured snapshots can supply net **text-line** growth, not production SLOC
+  or churn. No repository-size or issue-clarity cut points are invented.
+- A frozen matrix may mark recovered final target overlays as
+  `archived_final_overlay_hash_validated` after checking complete target coverage,
+  pinned baseline originals and saved per-file diffs. These count as retained
+  source pairs, not new executions, strict passes or independently qualified
+  quality evidence. Keep archive hashes and reconstruction limitations with the
+  measurement evidence; the dashboard does not perform archival recovery itself.
+- `--native-pilot` optionally imports the existing raw-count pilot JSON for
+  matching execution IDs/issues. A `java-pmd-pilot\pilot.json` beside a matrix
+  is discovered automatically. Incomplete native pairs remain unavailable.
+  Pilots may declare `source_role` and `measurement_extent`; declared measurements
+  appear only in matching source/extent views. Omitted metadata preserves legacy
+  behavior. Set `measurement_kind` to `operational_burden_counts` for native-derived
+  excess/clone-token burdens rather than native rule occurrences; vector directions
+  are not maintainability verdicts or M-1 scores.
+- `--collector-diagnostics` optionally adds the existing unchanged-source,
+  file-order diagnostic JSON, matched by report hash.
+- Missing values are not zero. Proxy directions are not M-1 scores. Recorded
+  bounded M-1 comparisons are read from their original typed report evidence;
+  the legacy unscored matrix format is not used to invent scored comparisons.
+- **Buse-Weimer (trained model)** reads the authentic `buse_weimer` scores
+  separately from **Readability proxy** (`buse_weimer_proxy`); neither substitutes
+  for a missing value in the other indicator. C# transfer of the Java-trained
+  model remains exploratory. Failed reports can retain descriptive metrics,
+  but unfinished checkpoints are not completed reports or strict-pass evidence.
+- The output directory must be new and outside all input folders. Malformed
+  JSON/recognized reports fail explicitly rather than quietly disappearing.
+  No GitHub requests, model calls, analyzer runs or source changes are performed.
+
+
+For a latest-status view of a frozen corpus, consolidate its numbered slots
+before rendering. Supply supervisor summaries explicitly in oldest-to-newest
+order:
+
+```powershell
+python -m src.experiments.corpus_status --frozen-matrix FROZEN_MATRIX --attempt-summaries OLDEST_SUMMARY NEWEST_SUMMARY --metric-replays REPLAY_JSON --output-dir NEW_EVIDENCE
+python -m src.experiments.evidence_dashboard --experiments-dir NEW_EVIDENCE --output-dir NEW_DASHBOARD
+```
+
+Each slot retains its latest completed report, or its frozen historical report
+when no newer completion exists. Latest attempt status, metric origin, report
+path and optional source-pair-validated metric replay remain separate. An
+unfinished rerun never inherits an older report's strict pass. Use the dashboard's
+**Metric source** cohort filter to distinguish latest-attempt, prior-completed
+and historical reports; incompatible metric protocols remain distinct.
+
+#### Dashboard frontend development
+
+The generated HTML embeds the React runtime, styles and evidence: no CDN,
+server or Node process is needed to open it. Prebuilt assets and their source
+fingerprints live in [dashboard_ui](src/report/dashboard_ui). The CLI fails
+explicitly when those assets are missing or stale, rather than silently showing
+an older frontend. Third-party license notices accompany each dashboard.
+
+After changing frontend sources, use Node 22.18+ and rebuild:
+
+```powershell
+# Restore only when dependencies are missing or package manifests changed.
+npm ci --prefix src\report\dashboard_ui --no-audit --no-fund
+npm run build --prefix src\report\dashboard_ui
+npm test --prefix src\report\dashboard_ui
+python -m pytest -o addopts= tests\unit\test_evidence_dashboard.py -q --no-cov
+```
+
+The build type-checks TypeScript and creates the self-contained production
+bundle. Commit its regenerated assets with frontend source changes so dashboard
+generation remains Python-only. Existing output folders remain immutable;
+generate a new dashboard to use the rebuilt UI.
+
+#### Reusable dashboard skill
+
+The repository-scoped [experiment-dashboard skill](.github/skills/experiment-dashboard/SKILL.md)
+guides future Copilot conversations through selecting report/matrix inputs,
+generating a new dashboard, opening the Findings tab, filtering and drilling
+into evidence, exporting charts and validating results. For example:
+“Use experiment-dashboard to review the latest saved experiments.”
+It does not authorize rerunning experiments, model inference or analyzers.
 
 ### Human-reference metric comparison
 
@@ -790,6 +904,8 @@ Prepare and inspect a frozen ledger **without executing experiments**:
 python -m src.main study plan --config experiments\campaign.yaml --export out\studies\exploratory-v1\exports
 python -m src.main study status --ledger out\studies\exploratory-v1\ledger.sqlite
 ```
+
+`study run` prints progress to stderr and atomically refreshes `progress.json`
 under the campaign artifact root at task transitions and about every ten seconds.
 The final JSON stdout and `study status` include a `progress` object and
 `progress_path`. It reports processed/total, completed, failed, blocked, current
@@ -1040,7 +1156,7 @@ client (e.g., via `mcp dev` / `mcp install`).
 
 ### Available tools
 
-- `plan_swe_code_change(problem_description, target_language=None, nfr_focus=None)`
+- `plan_swe_code_change(problem_description, target_language=None)`
 	- Stage 1 â€“ planning. Returns a structured `CodeGenPlan` and **must be
 		called first** to create a highâ€‘level plan for the code change, guided
 		by the SWE knowledge base.
