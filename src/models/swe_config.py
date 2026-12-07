@@ -49,14 +49,20 @@ class KnowledgeBaseConfig(BaseModel):
 class PlanningConfig(BaseModel):
     """Configuration for Stage 1 planning behavior."""
 
+    model_config = ConfigDict(extra="forbid")
+
+    semantic_review_policy: Literal["advisory", "strict"] = Field(
+        default="advisory",
+        description=(
+            "Advisory reviews trigger one autonomous evidence refresh/correction, "
+            "then allow a structurally valid plan to proceed with recorded concerns. "
+            "Strict reviews block if the corrected plan is still rejected."
+        ),
+    )
     max_steps: int = Field(
         default=8,
         ge=1,
         description="Maximum number of highâ€‘level planning steps to keep.",
-    )
-    default_nfr_focus: List[str] = Field(
-        default_factory=lambda: ["Maintainability", "Readability"],
-        description="Fallback NFR focus when none can be inferred from the request.",
     )
     max_intent_inference_loops: int = Field(
         default=2,

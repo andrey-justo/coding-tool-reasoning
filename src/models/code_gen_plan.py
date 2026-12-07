@@ -1,12 +1,14 @@
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
 
 from pydantic import BaseModel, Field
+
 from src.models.issue_planning import (
     ImplementationStep,
     IssueDiscussion,
     IssueSummary,
     NfrDiscovery,
 )
+from src.models.utility_decisions import SemanticReview
 
 
 class CodeGenPlan(BaseModel):
@@ -20,7 +22,7 @@ class CodeGenPlan(BaseModel):
     )
     nfr_focus: List[str] = Field(
         default_factory=list,
-        description="List of NFRs to prioritize (by name or ID, e.g., Maintainability, Readability).",
+        description="NFRs inferred from request evidence and the knowledge-base taxonomy, not caller-configured defaults.",
     )
     high_level_steps: List[str] = Field(
         default_factory=list,
@@ -44,3 +46,5 @@ class CodeGenPlan(BaseModel):
     nfr_discovery_source: str = "legacy"
     implementation_plan: List[ImplementationStep] = Field(default_factory=list)
     baseline_context: dict[str, Any] = Field(default_factory=dict)
+    implementation_plan_reviews: List[SemanticReview] = Field(default_factory=list)
+    semantic_review_policy: Literal["advisory", "strict"] = "advisory"

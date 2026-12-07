@@ -1,11 +1,13 @@
 from dataclasses import dataclass, field
-from typing import Any, List, Optional
+from typing import Any, List, Literal, Optional
+
 from src.models.issue_planning import (
     ImplementationStep,
     IssueDiscussion,
     IssueSummary,
     NfrDiscovery,
 )
+from src.models.utility_decisions import SemanticReview
 
 
 @dataclass
@@ -28,3 +30,5 @@ class IntentPlanningResult:
     nfr_discovery_source: str = "legacy"
     implementation_plan: List[ImplementationStep] = field(default_factory=list)
     baseline_context: dict[str, Any] = field(default_factory=dict)
+    implementation_plan_reviews: List[SemanticReview] = field(default_factory=list)
+    semantic_review_policy: Literal["advisory", "strict"] = "advisory"

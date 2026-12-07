@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from src.models.code_gen_plan import CodeGenPlan
 from src.models.issue_planning import IssueDiscussion
-from src.service.language_detection import infer_language_from_file_paths
 from src.service.intent_planner import IntentPlanner
+from src.service.language_detection import infer_language_from_file_paths
+from src.service.source_text import validate_source_text
 
 
 class PlanSweCodeChangeTool:
@@ -23,7 +24,13 @@ class PlanSweCodeChangeTool:
         baseline_code_by_file: dict[str, str] | None = None,
     ) -> CodeGenPlan:
         """Create a high-level plan for a code change before generation."""
+        if nfr_focus:
+            raise ValueError(
+                "NFR focus must be inferred from request evidence; manual overrides are not supported."
+            )
 
+        for path, source in (baseline_code_by_file or {}).items():
+            validate_source_text(source, label=path)
         ctx = self._registry._create_swe_server_context()
         kb = ctx.kb
 
@@ -38,6 +45,7 @@ class PlanSweCodeChangeTool:
             grounded_kwargs = {
                 "issue_discussion": issue_discussion,
                 "baseline_code_by_file": baseline_code_by_file,
+                "target_file_hints": target_file_hints,
             }
         planning_result = planner.plan(
             problem_description=problem_description,
@@ -63,4 +71,11 @@ class PlanSweCodeChangeTool:
             ),
             implementation_plan=getattr(planning_result, "implementation_plan", []),
             baseline_context=getattr(planning_result, "baseline_context", {}),
+            implementation_plan_reviews=getattr(
+                planning_result, "implementation_plan_reviews", []
+            ),
+            semantic_review_policy=getattr(
+                planning_result, "semantic_review_policy",
+                ctx.config.planning.semantic_review_policy,
+            ),
         )

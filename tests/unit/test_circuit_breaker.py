@@ -211,6 +211,15 @@ def test_swe_config_load_uses_missing_file_defaults_but_rejects_invalid_files(tm
         SweMcpConfig.load(str(tmp_path))
 
 
+
+
+
+
+
+
+
+
+
 def test_swe_models_reexports_and_server_context_fields():
     plan = swe_models.CodeGenPlan(problem_description="Refactor controller")
     context = swe_models.SweContext(plan=plan, swe_summary="summary")
@@ -352,6 +361,25 @@ def test_build_swe_code_context_writes_prompt_assets(tmp_path):
     assert len(template_files) == 1
 
 
+def _nfr_discovery_response():
+    return json.dumps({
+        "summary": {
+            "observed_behavior": [], "expected_behavior": [],
+            "reproduction_steps": [],
+            "requirements": [{
+                "requirement_id": "R1", "text": "Refactor the requested service.",
+                "evidence_ids": ["issue"],
+                "acceptance_check": "Existing API behavior is preserved.",
+            }],
+            "constraints": [], "non_goals": [], "unresolved_questions": [],
+        },
+        "nfr_discovery": [{
+            "nfr_id": "NFR-1", "evidence_ids": ["issue"],
+            "rationale": "The requested service refactoring concerns maintainability.",
+        }],
+    })
+
+
 def test_intent_planner_infers_target_language_when_missing():
     kb = SweKnowledgeBase(
         ground_data_dir="/tmp/ground",
@@ -370,6 +398,8 @@ def test_intent_planner_infers_target_language_when_missing():
 
     class FakeLLMClient:
         def chat(self, prompt):
+            if '"nfr_taxonomy"' in prompt:
+                return _nfr_discovery_response()
             return '{"high_level_steps": ["Refactor module boundaries"]}'
 
     planner = IntentPlanner(kb=kb, llm_client=FakeLLMClient(), config=SweMcpConfig())
@@ -430,6 +460,8 @@ def test_intent_planner_expands_nfr_intents_via_knowledge_base_loop():
 
     class FakeLLMClient:
         def chat(self, prompt):
+            if '"nfr_taxonomy"' in prompt:
+                return _nfr_discovery_response()
             return '{"high_level_steps": ["Analyze dependencies"]}'
 
     planner = IntentPlanner(kb=kb, llm_client=FakeLLMClient(), config=config)
@@ -461,6 +493,8 @@ def test_intent_planner_includes_user_prompt_data_in_llm_prompt():
 
     class FakeLLMClient:
         def chat(self, prompt):
+            if '"nfr_taxonomy"' in prompt:
+                return _nfr_discovery_response()
             captured["prompt"] = prompt
             return '{"high_level_steps": ["Do planning"]}'
 
@@ -511,7 +545,6 @@ def test_class_based_tool_registry_plan_and_build(monkeypatch, tmp_path):
     plan = registry.plan_swe_code_change(
         problem_description="Refactor auth service",
         target_language=None,
-        nfr_focus=["Reliability"],
         user_prompt_data="focus on backward compatibility",
     )
 

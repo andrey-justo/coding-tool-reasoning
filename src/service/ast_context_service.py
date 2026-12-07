@@ -176,7 +176,7 @@ class AstContextService:
         target_file: str,
         source: str,
         *,
-        max_declarations: int = 40,
+        max_declarations: int | None = 40,
     ) -> AstOutline:
         """List the declarations of a file without including its full content.
 
@@ -212,7 +212,10 @@ class AstContextService:
             if truncated:
                 return
             if node.type in _SCOPE_NODE_TYPES:
-                if len(declarations) >= max(int(max_declarations), 1):
+                if (
+                    max_declarations is not None
+                    and len(declarations) >= max(int(max_declarations), 1)
+                ):
                     truncated = True
                     return
                 declarations.append(

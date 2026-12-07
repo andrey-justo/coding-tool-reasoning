@@ -5,10 +5,8 @@
   lazy_load_nodes: false
 
 planning:
+  semantic_review_policy: advisory
   max_steps: 8
-  default_nfr_focus:
-    - Maintainability
-    - Readability
   max_intent_inference_loops: 2
   infer_target_language_when_missing: true
 
