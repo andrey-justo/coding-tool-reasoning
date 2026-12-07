@@ -3,6 +3,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
+from src.models.swe_config import StructuredResponseConfig
 from src.models.utility_decisions import DiagnosticSymbols, SemanticReview
 from src.service.tool_prompt_template_service import ToolPromptTemplateError
 from src.service.utility_llm_service import MAX_RESPONSE_CORRECTIONS, UtilityLlmService
@@ -72,8 +73,6 @@ def test_transport_does_not_extract_arbitrary_json_or_translate_actions(response
 
 
 def test_response_policy_can_disable_fences_and_corrections():
-    from src.models.swe_config import StructuredResponseConfig
-
     client = ScriptedClient('```json\n{}\n```')
     utility = UtilityLlmService(
         client, response_config=StructuredResponseConfig(
