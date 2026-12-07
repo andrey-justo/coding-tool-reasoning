@@ -13,7 +13,7 @@ issue_url: null
 condition: high
 worker: mcp_supervised
 strictness: 0.8
-runtime_sha256: d7305955059cea7d05022b10cf9396c27a73c09a6ded9ec3360ffa3f4768dee6
+runtime_sha256: 67cbe416bc3c63c2c4ed0d8b997498c068cb439f94a168bfb9e72c0cdc9ee232
 status: blocked
 blockers:
 - Subject is unassigned or its registry row is invalid.
