@@ -542,7 +542,7 @@ P2's independent metric validation, or P4's paraphrase/repetition design.
 ## Configured campaign execution
 
 The shared [campaign](../../experiments/campaign.yaml) defines cohorts, study
-conditions, comparisons, model/provider, strictness, scheduling limits and
+conditions, comparisons, model/provider, scheduling limits and
 verification/repair settings. The `experiment_config` column in the
 [planned-run CSV](../../data/subjects/experiment_runs.csv) references one
 [issue configuration](../../experiments/configured) shared by both paired rows.
@@ -550,39 +550,30 @@ Paths in task bindings and the CSV resolve from the campaign's `config_root`;
 normalized analyzer report paths resolve from their structural configuration.
 The original CSV rows and proposal run IDs are retained.
 
-For strictness, [90 execution YAMLs](../../experiments/strictness) materialize the
-30 task slots crossed with low/medium/high conditions. The
-[execution index](../../experiments/strictness/executions.csv) has one unique
-`experiment_config` per row. These are execution definitions, distinct from the
-20 shared issue definitions: each records its job/block identity, condition,
-strictness, effective runtime hash and blocker snapshot. Shared task references
-are present for the 20 proposed tasks; the ten unassigned slots remain null and
-blocked. References in the generated YAMLs are relative to their containing
-directory, and index references are relative to the CSV. Campaign/task references
-accept Windows or POSIX separators and normalize to forward slashes during
-validation and generation; separator differences do not change frozen identity.
-All other execution fields must still match exactly.
-
-Execution filenames group by task, followed by subject/issue and condition
-(for example `set01-task01-S001-issue131001-low.yaml`). Unassigned slots use
-`set03-task01-unassigned-low.yaml`; repetition and wording suffixes are included
-only for studies that vary them. Renaming does not change job or pairing IDs.
-
-`study materialize --config experiments\campaign.yaml --study strictness --output
-experiments\strictness` regenerates definitions without running workers or
-initializing a ledger. Regenerate after qualification changes; unexpected YAML
-files in the output directory are rejected rather than removed. A qualified
-execution can be selected with `study run --ledger ... --execution-config ...`.
-The selection must exactly match a trial in the frozen plan, including shared
-references, strictness, runtime hash and blockers; it cannot override that trial
-or bypass a blocked condition. Completed selections retain resume semantics.
+The planner combines campaign conditions with the 30 task slots per cohort
+directly in the SQLite ledger.
+There is no generated per-execution YAML layer or checked-in execution index.
+The 20 shared task definitions provide issue-specific inputs; ten unassigned
+slots remain blocked. The ledger freezes resolved runtime settings, input
+hashes, job/block identities and blockers, then records attempts and results.
+`study run` schedules eligible jobs and resumes without rerunning completed
+jobs. Changed frozen inputs require a new plan rather than an execution-file
+override. `study export` writes read-only reports such as `executions.csv`;
+those reports are derived from ledger state and are never configuration inputs.
 The existing baseline/supervised proposal CSV is not replaced or repurposed.
 
-The initial configuration expands to 810 executions and 420 comparison records:
-60/30 for effectiveness, 90/60 for strictness, 600/300 for robustness, and 60/30
-for legacy effectiveness. Each strictness block has three executions and two
-comparisons sharing the medium execution. Ten robustness variants are repeated
-observations within each task, not ten independent subjects. Multiple issues
+The supplied configuration expands to 120 executions and 60 comparison records:
+60/30 for effectiveness and 60/30 for legacy effectiveness.
+RQ4a remains a research question, but its supervisory intervention is not
+yet operationalized or enabled in this campaign. It will reuse existing
+conditions and runtime settings, not add a configuration layer. The
+intervention is limited to issue-description clarification/enrichment,
+grounded clues and halt/continue guidance, not direct patch rewriting.
+See the [design](experiment-design.md#rq4a---supervisory-configuration-sensitivity)
+and [implementation roadmap](../requirements/roadmap.md#rq4a-intervention-design).
+Robustness is not configured in this
+campaign; non-original prompt variants remain unsupported and blocked rather
+than silently repeating the original prompt. Multiple issues
 from one repository must also be treated as clustered observations.
 
 The 20 imported main tasks and six legacy tasks are proposals, not verified
@@ -592,11 +583,9 @@ rows, flags the 53 malformed rows and does not rewrite or repair them. Unassigne
 and blocked trials remain visible in the plan, exports and denominators.
 
 Task YAMLs explicitly leave the baseline commit, local repository, structural
-analyzer configuration, paraphrase file and historical evidence cutoff unset;
-AI-use approval is false. Qualify these inputs before execution. A paraphrase
-file is a JSON object mapping exactly the declared non-original variant IDs to
-nonempty human-authored wording. The current issue worker prepends this wording
-to the same issue evidence; it does not replace the issue or use future PR fixes.
+analyzer configuration and historical evidence cutoff unset.
+Qualify these inputs before execution. Task bindings have no AI-use approval
+flag or paraphrase-file setting.
 The reference head is explicitly the baseline commit, so semantic similarity to
 that reference must not be interpreted as similarity to a human solution.
 
@@ -701,8 +690,6 @@ Core factors to record and vary intentionally:
   - `mcp_supervised`
 - Prompt wording variant (RQ3 robustness only):
   - `v1`, `v2`, ..., `v10`
-- Supervisor strictness (RQ4a configuration study only):
-  - `low`, `medium`, `high`
 
 Engineering ablation factor (non-RQ, optional):
 

@@ -25,33 +25,33 @@ reliability*, and reproducible execution traces for auditability.
 
 ## Research Questions
 
-**RQ1 â€“ knowledge base Encoding for Planning**: How should the SWE knowledge base encode SRP/OCP/DIP and legacy-modernization patterns to support planning for AI-assisted C# legacy refactoring?
+**RQ1 – knowledge base Encoding for Planning**: How should the SWE knowledge base encode SRP/OCP/DIP and legacy-modernization patterns to support planning for AI-assisted C# legacy refactoring?
 
-**RQ2 â€“ Structural Improvement Effectiveness**: For AI-assisted code-generation tools, does knowledge-base-guided supervision improve structural quality compared with a prompt-only baseline?
+**RQ2 – Structural Improvement Effectiveness**: For AI-assisted code-generation tools, does knowledge-base-guided supervision improve structural quality compared with a prompt-only baseline?
 
-**RQ3 â€“ Prompt-Variation Robustness**: For AI-assisted code-generation tools, does knowledge-base-guided supervision improve consistency across semantically equivalent prompt paraphrases for the same repository/issue-anchored software engineering task?
+**RQ3 – Prompt-Variation Robustness**: For AI-assisted code-generation tools, does knowledge-base-guided supervision improve consistency across semantically equivalent prompt paraphrases for the same repository/issue-anchored software engineering task?
 
-**RQ4 â€“ Legacy-Corpus Structural Effectiveness**: For AI-assisted code-generation tools applied to legacy software tasks, does knowledge-base-guided supervision improve structural quality compared with a prompt-only baseline?
+**RQ4 – Legacy-Corpus Structural Effectiveness**: For AI-assisted code-generation tools applied to legacy software tasks, does knowledge-base-guided supervision improve structural quality compared with a prompt-only baseline?
 
 ## Contributions
 
-1. **Supervisor Agent Architecture** â€“ A two-stage MCP-based supervisor agent
+1. **Supervisor Agent Architecture** – A two-stage MCP-based supervisor agent
    (`SWE-NFR-MCP`) that mediates between natural language problem descriptions
    and LLM code generation, enforcing configurable ISO 25010 quality objectives
    through prompt enrichment (Stage 1) and structured code change explanation
    and validation (Stage 2).
 
-2. **Plug-in SWE knowledge base Framework** â€“ A lightweight, drop-in CSV knowledge base
+2. **Plug-in SWE knowledge base Framework** – A lightweight, drop-in CSV knowledge base
    system covering clean code, legacy system modernization, and security NFRs,
    with explicit mappings to ISO 25010 sub-characteristics, designed for
    extension without code changes.
 
-3. **New Evaluation Dimension** â€“ A prompt-variation robustness evaluation for
+3. **New Evaluation Dimension** – A prompt-variation robustness evaluation for
   LLM-assisted SE that measures whether verdicts remain consistent when the
   same software engineering task is expressed through semantically equivalent
   but differently phrased prompts.
 
-4. **Empirical Evaluation Framework** â€“ An issue-centric experiment schema
+4. **Empirical Evaluation Framework** – An issue-centric experiment schema
   centered on a software engineering task anchored to a real GitHub issue or
   pull request, enabling controlled studies across legacy and actively
   maintained codebases while varying prompt phrasing over the same task.
@@ -126,7 +126,7 @@ For visual architecture diagrams (end-to-end data flow, data-component
 integration, and execution sequence), see
 [`docs/architecture/agent-execution-data-flow.md`](architecture/agent-execution-data-flow.md).
 
-## Stage 1 â€“ Planning via MCP
+## Stage 1 – Planning via MCP
 
 - MCP tool: `plan_swe_code_change` (registered in `SWE-NFR-MCP` server).
 - Inputs: natural-language `problem_description`, optional `target_language`,
@@ -138,7 +138,7 @@ integration, and execution sequence), see
 	- high-level refactoring / design steps
 	- related knowledge base entity ids.
 
-## Stage 2 â€“ Context & Explainability via MCP
+## Stage 2 – Context & Explainability via MCP
 
 - MCP tool (context): `build_swe_code_context`.
 	- Inputs: the `CodeGenPlan` from Stage 1 and a flag `include_templates`.
@@ -152,7 +152,7 @@ integration, and execution sequence), see
 		`original_code` and `modified_code`.
 	- Behavior: compares the two code versions using the SWE knowledge base and the
 		Stage 1 plan, and returns a structured `SweCodeChangeExplanation` with an
-		overall verdict, NFRâ€‘level impacts, risks, and recommended tests. This
+		overall verdict, NFR‑level impacts, risks, and recommended tests. This
 		corresponds to the "Judge & Test" and "Explanation Generator" parts of the
 		Plan4Code poster.
 
@@ -162,27 +162,27 @@ Configuration is centralized in `swe_mcp_config.yaml` and loaded into the
 `SweMcpConfig` model when the `SWE-NFR-MCP` server starts. It exposes four
 groups of properties:
 
-- **knowledge base** â€“ where to load SWE knowledge bases from and how to navigate them.
-	- `knowledge base.ground_data_dir`, `knowledge base.linked_data_dir` â€“ directories for
+- **knowledge base** – where to load SWE knowledge bases from and how to navigate them.
+	- `knowledge base.ground_data_dir`, `knowledge base.linked_data_dir` – directories for
 		CSV-based knowledge bases (override to plug in new SWE knowledge bases).
-	- `knowledge base.relationship_depth` â€“ how deep to traverse relationships when
+	- `knowledge base.relationship_depth` – how deep to traverse relationships when
 		building summaries for prompts.
-- **Planning (Stage 1)** â€“ intent extraction and plan shape.
-	- `planning.default_nfr_focus` â€“ fallback NFRs when the request does not
+- **Planning (Stage 1)** – intent extraction and plan shape.
+	- `planning.default_nfr_focus` – fallback NFRs when the request does not
 		specify any (e.g., Maintainability, Readability).
-	- `planning.max_steps` â€“ maximum number of high-level steps returned in a
+	- `planning.max_steps` – maximum number of high-level steps returned in a
 		`CodeGenPlan`.
-- **Judging & Explanation (Stage 2)** â€“ strictness and explanation detail.
-	- `judging.strictness` â€“ numeric slider in \[0,1] that controls whether the
+- **Judging & Explanation (Stage 2)** – strictness and explanation detail.
+	- `judging.strictness` – numeric slider in \[0,1] that controls whether the
 		judge behaves leniently, strictly, or in a balanced way; surfaced in the
 		LLM prompts.
-	- `judging.max_risks` â€“ limit on how many risk bullet points appear in a
+	- `judging.max_risks` – limit on how many risk bullet points appear in a
 		`SweCodeChangeExplanation`.
-- **Workflow pipeline** â€“ the software-engineering lifecycle used by agents.
-	- `workflow.stages` â€“ ordered list of stages (requirements, planning,
+- **Workflow pipeline** – the software-engineering lifecycle used by agents.
+	- `workflow.stages` – ordered list of stages (requirements, planning,
 		implementation, testing, documentation, deployment, monitoring,
 		diagnosis).
-	- `workflow.cycle_enabled` â€“ whether to treat the workflow as a repeating
+	- `workflow.cycle_enabled` – whether to treat the workflow as a repeating
 		cycle, encouraging monitoring/diagnosis to feed back into new
 		requirements.
 
@@ -191,16 +191,16 @@ groups of properties:
 Reliability design templates live under `templates/reliability/` and drive
 Stage 2a code generation:
 
-- `base_template.md` â€“ generic fill-in-the-blank prompt used for any design
+- `base_template.md` – generic fill-in-the-blank prompt used for any design
   pattern (variables filled from the per-pattern `base_design.json`).
-- `test_base_template.md` â€“ equivalent template for generating unit tests.
-- `<pattern>/base_design.json` â€“ JSON variables (name, problem, steps) for
+- `test_base_template.md` – equivalent template for generating unit tests.
+- `<pattern>/base_design.json` – JSON variables (name, problem, steps) for
   each known reliability pattern: `circuit_breaker`, `load_balancing`, `nhpp`,
   `rate_limiting`, `sharding_partitioning`, `throttling`.
-- `<pattern>/test_design.json` â€“ edge conditions used by the test template.
-- `templates/utils/extract_reliability_input.md` â€“ LLM prompt that parses a
+- `<pattern>/test_design.json` – edge conditions used by the test template.
+- `templates/utils/extract_reliability_input.md` – LLM prompt that parses a
   natural-language request into a structured JSON extraction.
-- `templates/utils/identify_reliability_design.md` â€“ LLM prompt that maps a
+- `templates/utils/identify_reliability_design.md` – LLM prompt that maps a
   name to one of the canonical design-pattern keys.
 
 When no pattern-specific JSON is found, `ReliabilityDesignTool` falls back to
@@ -208,10 +208,10 @@ the generic `base_template.md` and logs a warning.
 
 # Execution
 
-The endâ€‘toâ€‘end Plan4Code workflow with MCP and knowledge bases is:
+The end‑to‑end Plan4Code workflow with MCP and knowledge bases is:
 
-1. The MCP client sends a naturalâ€‘language request to
-	`plan_swe_code_change` (Stage 1 â€“ intent extractor + intent action).
+1. The MCP client sends a natural‑language request to
+	`plan_swe_code_change` (Stage 1 – intent extractor + intent action).
 2. The client calls `build_swe_code_context` to obtain a `SweContext` and
 	injects its `swe_summary` and templates into downstream LLM prompts used to
 	generate or modify code.
@@ -221,12 +221,12 @@ The endâ€‘toâ€‘end Plan4Code workflow with MCP and knowledge bases is:
 
 # Judge
 
-`JudgeCodeChangesStep` wraps the same explanation logic for nonâ€‘MCP
+`JudgeCodeChangesStep` wraps the same explanation logic for non‑MCP
 workflows. Internally it uses `ExplanationService`, which:
 
-- uses `SweKnowledgeBase` (knowledge bases under `knowledge bases/â€¦`) to retrieve NFRs,
+- uses `SweKnowledgeBase` (knowledge bases under `knowledge bases/…`) to retrieve NFRs,
 	principles, practices, and smells connected to the plan;
-- builds a chainâ€‘ofâ€‘thought style prompt that includes the Stage 1 plan,
+- builds a chain‑of‑thought style prompt that includes the Stage 1 plan,
 	SWE/NFR summary, and the code diff; and
 - parses the LLM output into a `SweCodeChangeExplanation` object.
 
@@ -235,11 +235,11 @@ workflows. Internally it uses `ExplanationService`, which:
 Tests live under `tests/` and exercise the end-to-end reliability design
 pipeline against real reference code:
 
-- `test_circuit_breaker.py` â€“ sends a random C# snippet to
+- `test_circuit_breaker.py` – sends a random C# snippet to
   `ReliabilityDesignTool`, generates circuit-breaker code, and evaluates it
   against `tests/reference_code/circuit_breaker.cs` using `BERTScorer`
   (precision, recall, F1).
-- `test_reliability_patterns.py` â€“ parametric test that iterates over every
+- `test_reliability_patterns.py` – parametric test that iterates over every
   folder under `templates/reliability/`, pairs it with a matching example in
   `tests/examples/` and a reference in `tests/reference_code/`, runs the full
   tool chain, and scores the output.
@@ -262,12 +262,12 @@ assert on the parsed `CodeGenPlan` and `SweCodeChangeExplanation` fields.
 We select a mix of modern and legacy repositories to exercise the knowledge base
 support for NFR-aware planning and explanation:
 
-- **Legacy systems** â€“ projects with long history, low test coverage, and
+- **Legacy systems** – projects with long history, low test coverage, and
 	frequent maintenance issues. The legacy SWE knowledge base
 	(`legacy_code_nodes.csv`, `legacy_code_edges.csv`) captures concepts such as
 	legacy hotspots, technical-debt clusters, and mitigation patterns
 	(Strangler Fig, Anti-Corruption Layer).
-- **Actively maintained systems** â€“ projects with regular releases and
+- **Actively maintained systems** – projects with regular releases and
 	structured issue tracking, used to evaluate feature development scenarios.
 
 # Evaluation Experiments
@@ -275,9 +275,9 @@ support for NFR-aware planning and explanation:
 For each experiment, the primary dataset unit is a **software engineering
 task anchored to a repository/issue context**:
 
-- `task_prompt` â€“ high-level natural-language description of the task.
-- `github_repo` â€“ URL or `owner/repo` identifier of the target repository.
-- `github_issue_id` â€“ numeric issue or pull-request identifier providing
+- `task_prompt` – high-level natural-language description of the task.
+- `github_repo` – URL or `owner/repo` identifier of the target repository.
+- `github_issue_id` – numeric issue or pull-request identifier providing
 	additional context (discussion, logs, screenshots).
 
 For RQ3, each anchored task includes multiple semantically equivalent prompt
@@ -326,11 +326,11 @@ alongside `SWE-NFR-MCP` in the same agent runtime.  The orchestrating agent
 (or Claude) can first call `get_issue(owner, repo, issue_id)` and
 `get_pull_request_diff(pr_number)` to obtain authoritative problem context and
 then pipe the results directly into:
-- `plan_swe_code_change.problem_description` â€“ so Stage 1 operates on the
+- `plan_swe_code_change.problem_description` – so Stage 1 operates on the
   real issue body, not a paraphrased request.
-- `build_swe_code_context.security_extra_context` â€“ GitHub Security Advisories
+- `build_swe_code_context.security_extra_context` – GitHub Security Advisories
   linked to the repository can be injected as extra security context.
-- `judge_swe_code_change.original_code` / `modified_code` â€“ diff hunks from
+- `judge_swe_code_change.original_code` / `modified_code` – diff hunks from
   the PR feed the judge without requiring manual copy-paste.
 
 The `evaluation/` dataset schema already carries `github_repo` and
@@ -386,36 +386,36 @@ into Stage 2:
 
 ## Internal Validity
 
-- **LLM non-determinism** â€“ all experiments must fix `temperature=0` in `LocalAIClient` to isolate the effect of knowledge base
+- **LLM non-determinism** – all experiments must fix `temperature=0` in `LocalAIClient` to isolate the effect of knowledge base
   supervision from stochastic output variation. Without this, RQ3 results
   cannot be attributed to the supervisor.
-- **Prompt confounding** â€“ prompt phrasing in Stages 1 and 2 may inadvertently
+- **Prompt confounding** – prompt phrasing in Stages 1 and 2 may inadvertently
   encode quality preferences. Addressed by RQ3 (prompt-variation robustness)
   and by blind prompt authorship (prompts written by authors not involved in
   knowledge base design).
-- **Reference code subjectivity** â€“ `tests/reference_code/` examples were not
+- **Reference code subjectivity** – `tests/reference_code/` examples were not
   produced by a controlled expert panel. Mitigation: recruit at least 3 senior
   engineers to write independent reference implementations and report
-  inter-rater agreement (Cohen's Îº â‰¥ 0.6 target).
+  inter-rater agreement (Cohen's κ ≥ 0.6 target).
 
 ## External Validity
 
-- **Language coverage** â€“ current reliability templates and knowledge base examples
+- **Language coverage** – current reliability templates and knowledge base examples
   use C#. Generalization to Python, Java, or TypeScript requires additional
   reference implementations and language-aware scoring models (CodeBERT or
   UniXcoder).
-- **Repository diversity** â€“ the empirical study targets a small set of legacy
+- **Repository diversity** – the empirical study targets a small set of legacy
   and active projects. Wider coverage across domains (embedded, web, data
   pipelines) is required for broad claims. Minimum corpus: 5 repositories,
   30 issues each.
 
 ## Construct Validity
 
-- **BERTScore model** â€“ `bert-base-uncased` is a general English NLP model
+- **BERTScore model** – `bert-base-uncased` is a general English NLP model
   and is not optimized for source code. Experiments must use
   `microsoft/codebert-base` (or CodeBLEU + compilation / test-pass rate) for
   valid code similarity measurement.
-- **`overall_verdict` operationalization** â€“ the four verdict labels
+- **`overall_verdict` operationalization** – the four verdict labels
   (`acceptable`, `risky`, `rejected`, `manual-review-required`) are defined
   by the prompt; their mapping to real-world developer judgment must be
   validated via the developer trust survey (RQ4) before they are used as
@@ -423,11 +423,11 @@ into Stage 2:
 
 ## Conclusion Validity
 
-- **Sample size** â€“ a minimum of 30 paired repository/issue-anchored tasks is
+- **Sample size** – a minimum of 30 paired repository/issue-anchored tasks is
   required for RQ1/RQ2, and 30-50 task-level prompt-variation observations are
   required for RQ3, to support the planned paired tests at
   ($\alpha = 0.05$, effect size Cohen's $d \geq 0.5$ where applicable).
-- **Multiple comparisons** â€“ testing across multiple NFR categories requires
+- **Multiple comparisons** – testing across multiple NFR categories requires
   Bonferroni or Benjamini-Hochberg correction to control the family-wise
   error rate.
 
@@ -437,8 +437,8 @@ into Stage 2:
 |---|---|---|
 | 1 | Literature review; ISO 25010 knowledge base mapping; RQ refinement and operationalization | 3 months |
 | 2 | Prototype hardening: CodeBERT scorer, reproducible LLM calls (`temperature=0`, `seed`), `Literal` verdict, baseline (no-knowledge base) implementation | 2 months |
-| 3 | Empirical data collection: task corpus (5 repos Ã— 30 issues), prompt-variation set construction | 3 months |
-| 4 | Statistical analysis (RQ1â€“RQ4), developer trust survey design and execution (N â‰¥ 20 participants) | 3 months |
+| 3 | Empirical data collection: task corpus (5 repos × 30 issues), prompt-variation set construction | 3 months |
+| 4 | Statistical analysis (RQ1–RQ4), developer trust survey design and execution (N ≥ 20 participants) | 3 months |
 | 5 | Paper writing, internal review, and conference submission | 3 months |
 
 Total estimated duration: **14 months** from the start of Phase 1.
@@ -448,22 +448,22 @@ Total estimated duration: **14 months** from the start of Phase 1.
 Based on the current implementation, several extensions are natural next
 steps for Plan4Code:
 
-- **Broader knowledge bases** â€“ add further SWE knowledge bases beyond reliability,
+- **Broader knowledge bases** – add further SWE knowledge bases beyond reliability,
   legacy code, and security (e.g., performance, usability, observability,
   microservices patterns) to support a wider range of NFR-driven changes.
-- **IDE and PR integration** â€“ expose the MCP workflow through IDE plugins
+- **IDE and PR integration** – expose the MCP workflow through IDE plugins
   and GitHub bots so plans and explanations appear inline in pull requests or
   code reviews.
-- **CI/CD hooks** â€“ integrate `judge_swe_code_change` as an optional gate in
+- **CI/CD hooks** – integrate `judge_swe_code_change` as an optional gate in
   continuous integration pipelines, surfacing explanations when automated
   judging flags risky changes.
-- **Human-in-the-loop controls** â€“ design richer interaction patterns where
+- **Human-in-the-loop controls** – design richer interaction patterns where
   developers can edit or approve Stage 1 plans before execution and provide
   feedback on Stage 2 explanations for future tuning.
-- **Evaluation harness** â€“ build a reusable benchmark suite that replays
+- **Evaluation harness** – build a reusable benchmark suite that replays
   repository/issue-anchored software engineering tasks across repositories, collecting metrics on plan
   quality, explanation usefulness, and developer trust.
-- **knowledge base evolution pipeline** â€“ establish a process to refine and extend
+- **knowledge base evolution pipeline** – establish a process to refine and extend
   the SWE knowledge bases based on empirical data (e.g., frequently occurring
   patterns in explanations, new smells discovered in the field).
 
@@ -482,7 +482,7 @@ steps for Plan4Code:
 | Remaining Gap | Blocks | Priority |
 |---|---|---|
 | Wire `_run_supervised_trial` and `_run_baseline_trial` in `reproducibility_experiment.py` | RQ1, RQ2, RQ3 data collection | **High** |
-| Replace `bert-base-uncased` with `microsoft/codebert-base` in `ReliabilityEvaluationTool` | Construct validity (Threats Â§) | **High** |
+| Replace `bert-base-uncased` with `microsoft/codebert-base` in `ReliabilityEvaluationTool` | Construct validity (Threats §) | **High** |
 | Add `temperature=0` parameter to `LocalAIClient.chat()` | RQ1, RQ2, RQ3 determinism | **High** |
 | Add `ISO25010Characteristic` column to all knowledge base CSV files | Contribution 2; RQ1 operationalization | **High** |
 | Write prompt-variation robustness experiment over repository/issue-anchored tasks | RQ3 data collection | **Medium** |

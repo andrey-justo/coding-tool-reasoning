@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import csv
 import hashlib
-import json
 import random
 import re
 import subprocess
@@ -499,7 +498,6 @@ def build_campaign_plan(
                     for repetition in range(1, study.repetitions + 1)
                     for variant in study.variants
                 }
-            variants = {variant for _, variant in blocks}
             subject = subjects.get(binding.subject_id or "")
             common = []
             if config_error:
@@ -514,8 +512,6 @@ def build_campaign_plan(
                 common.append(
                     "Legacy cohort requires an explicitly legacy-marked subject."
                 )
-            if not binding.ai_use_approved:
-                common.append("AI-tool use approval has not been recorded.")
             issue_url = binding.issue_url or (
                 _meaningful(subject.get("issue_url")) if subject else None
             )
@@ -623,30 +619,6 @@ def build_campaign_plan(
                 common.append(
                     "Confirmatory or planning-ablation blocks require a historical evidence cutoff."
                 )
-            prompts = {}
-            if any(variant != "original" for variant in variants):
-                if not binding.paraphrases_file:
-                    common.append("Missing human-authored paraphrase file.")
-                else:
-                    try:
-                        prompts = json.loads(
-                            pin(binding.paraphrases_file).read_text(encoding="utf-8")
-                        )
-                        expected = variants - {"original"}
-                        if (
-                            not isinstance(prompts, dict)
-                            or set(prompts) != expected
-                            or any(
-                                not isinstance(text, str) or not text.strip()
-                                for text in prompts.values()
-                            )
-                        ):
-                            raise ValueError(
-                                "Paraphrase file must exactly cover the declared non-original variants."
-                            )
-                    except (OSError, ValueError) as error:
-                        common.append(f"Invalid paraphrase file: {error}")
-                        prompts = {}
             for (repetition, variant), entries in blocks.items():
                 block = f"{study.id}.{study.cohort}.{slot}.r{repetition:02d}.{variant}"
                 conditions = list(entries)
@@ -658,6 +630,10 @@ def build_campaign_plan(
                     if condition.strictness is not None:
                         resolved_runtime.judging.strictness = condition.strictness
                     blockers = list(common)
+                    if variant != "original":
+                        blockers.append(
+                            "Non-original prompt variants are not supported by this campaign planner."
+                        )
                     if condition.worker != "mcp_supervised":
                         blockers.append(
                             "Prompt-only issue execution is not implemented; the reproducibility scaffold is not a valid worker."
@@ -692,7 +668,7 @@ def build_campaign_plan(
                         repository_key=repository_key,
                         base_commit=base,
                         structural_config=str(structural) if structural else None,
-                        prompt=prompts.get(variant),
+                        prompt=None,
                         issue_context_cutoff=binding.issue_context_cutoff,
                         proposal_source_runs=source_runs,
                         blockers=blockers,
