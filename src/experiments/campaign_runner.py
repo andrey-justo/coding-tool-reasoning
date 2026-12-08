@@ -8,7 +8,6 @@ import io
 import json
 import logging
 import os
-import re
 import signal
 import sqlite3
 import subprocess
@@ -38,7 +37,7 @@ from src.experiments.campaign_plan import (
 from src.experiments.execution_progress import ProgressTask, estimate_execution_progress
 from src.experiments.repository_prepare import prepare_repository, validate_worktree
 from src.models.structural_metrics import StructuralComparison
-from src.models.study_campaign import StudyExecutionConfig, StudyModel
+from src.models.study_campaign import StudyModel
 from src.service.evidence_io import replace_atomic
 
 logger = logging.getLogger(__name__)
@@ -456,7 +455,6 @@ def run_campaign(
     *,
     max_trials: int = 1,
     retry_failed: bool = False,
-    execution_config: Path | None = None,
     worker: Worker = execute_trial,
 ) -> dict:
     if max_trials < 1:
@@ -464,15 +462,6 @@ def run_campaign(
     with ledger_lock(ledger), closing(_connect(ledger)) as connection:
         plan = load_plan(connection)
         verify_plan_inputs(plan)
-        selected_job = (
-            resolve_execution_config(plan, execution_config)
-            if execution_config
-            else None
-        )
-        if selected_job and selected_job.blockers:
-            raise ValueError(
-                f"Selected execution is blocked: {'; '.join(selected_job.blockers)}"
-            )
         if connection.execute(
             "SELECT 1 FROM jobs WHERE status='running' LIMIT 1"
         ).fetchone():
@@ -487,7 +476,6 @@ def run_campaign(
             for row in connection.execute("SELECT * FROM jobs ORDER BY position")
             if row["status"] in statuses
             and row["attempts"] < plan.campaign.execution.max_attempts_per_trial
-            and (selected_job is None or row["id"] == selected_job.id)
         ]
         stop = threading.Event()
         active = {}
@@ -785,236 +773,6 @@ def _atomic_write(path: Path, content: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _execution_definition(
-    plan: CampaignPlan, job: CampaignJob, directory: Path
-) -> StudyExecutionConfig:
-    task_config = (
-        os.path.relpath(job.task_config, directory) if job.task_config else None
-    )
-    if (
-        not task_config
-        and job.proposal_source_runs
-        and plan.campaign.planned_runs_registry
-    ):
-        root = (
-            Path(plan.manifest_path).parent
-            / plan.campaign.config_root.replace("\\", "/")
-        ).resolve()
-        registry = (
-            root / plan.campaign.planned_runs_registry.replace("\\", "/")
-        ).resolve()
-        with io.StringIO(_frozen_bytes(plan, registry).decode("utf-8-sig")) as stream:
-            references = {
-                row["experiment_config"]
-                for row in csv.DictReader(stream)
-                if row["run_id"] in job.proposal_source_runs
-            }
-        if len(references) != 1:
-            raise ValueError(f"Trial {job.id} has no unique shared task configuration.")
-        task = (root / next(iter(references)).replace("\\", "/")).resolve()
-        task_config = os.path.relpath(task, directory)
-    return StudyExecutionConfig(
-        campaign_config=os.path.relpath(plan.manifest_path, directory),
-        task_config=task_config,
-        experiment_config=(
-            os.path.relpath(job.experiment_config, directory)
-            if job.experiment_config
-            else None
-        ),
-        job_id=job.id,
-        study=job.study,
-        cohort=job.cohort,
-        slot=job.slot,
-        repetition=job.repetition,
-        variant=job.variant,
-        block_key=job.block_key,
-        subject_id=job.subject_id,
-        issue_url=job.issue_url,
-        condition=job.condition,
-        worker=job.worker,
-        planning_mode=job.planning_mode,
-        model=plan.campaign.model,
-        strictness=job.runtime.judging.strictness,
-        runtime_sha256=canonical_hash(job.runtime.model_dump(mode="json")),
-        status="blocked" if job.blockers else "planned",
-        blockers=job.blockers,
-    )
-
-
-def _execution_filename(plan: CampaignPlan, job: CampaignJob) -> str:
-    study = next(study for study in plan.campaign.studies if study.id == job.study)
-    subject = job.subject_id or "unassigned"
-    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]*", subject):
-        raise ValueError(
-            f"Subject ID cannot be used in an execution filename: {subject}"
-        )
-    issue = re.fullmatch(
-        r"https://github\.com/[^/]+/[^/]+/issues/([1-9][0-9]*)/?", job.issue_url or ""
-    )
-    parts = [job.slot, subject]
-    if issue:
-        parts.append(f"issue{issue[1]}")
-    elif job.subject_id:
-        parts.append("unassigned")
-    study_jobs = [candidate for candidate in plan.jobs if candidate.study == job.study]
-    if study.repetitions > 1 or any(
-        candidate.repetition > 1 for candidate in study_jobs
-    ):
-        parts.append(f"r{job.repetition:02d}")
-    if (
-        len(study.variants) > 1
-        or len({candidate.variant for candidate in study_jobs}) > 1
-        or job.variant != "original"
-    ):
-        parts.append(job.variant)
-    parts.append(job.condition)
-    return "-".join(parts) + ".yaml"
-
-
-def _execution_matches(
-    definition: StudyExecutionConfig, expected: StudyExecutionConfig
-) -> bool:
-    if definition.model is None and expected.planning_mode is None:
-        expected = expected.model_copy(update={"model": None})
-    return definition == expected
-
-
-def materialize_study(plan: CampaignPlan, study: str, output: Path) -> Path:
-    verify_plan_inputs(plan)
-    jobs = [job for job in plan.jobs if job.study == study]
-    if not jobs:
-        raise ValueError(f"Study has no declared executions: {study}")
-    output = output.resolve()
-    if any(
-        job.experiment_config and Path(job.experiment_config).parent == output
-        for job in plan.jobs
-    ):
-        raise ValueError(
-            "Materialized output must not overwrite authored experiment YAMLs."
-        )
-    definitions = {
-        _execution_filename(plan, job): _execution_definition(plan, job, output)
-        for job in jobs
-    }
-    if len(definitions) != len(jobs):
-        raise ValueError("Study executions do not have unique configuration filenames.")
-    unexpected = {path.name for path in output.glob("*.yaml")} - set(definitions)
-    legacy = {
-        f"{job.slot}-r{job.repetition:02d}-{job.variant}-{job.condition}.yaml": _execution_filename(
-            plan, job
-        )
-        for job in jobs
-    }
-    migrations = {}
-    for filename in sorted(unexpected & legacy.keys()):
-        destination = legacy[filename]
-        existing = StudyExecutionConfig.model_validate(
-            yaml.safe_load((output / filename).read_text(encoding="utf-8"))
-        )
-        if (
-            not _execution_matches(existing, definitions[destination])
-            or (output / destination).exists()
-        ):
-            raise ValueError(
-                f"Cannot safely rename existing execution configuration: {filename}"
-            )
-        migrations[filename] = destination
-    unexpected -= migrations.keys()
-    if unexpected:
-        raise ValueError(
-            f"Output contains unexpected execution YAMLs; use a new directory: {sorted(unexpected)}"
-        )
-    output.mkdir(parents=True, exist_ok=True)
-    for filename, destination in migrations.items():
-        (output / filename).rename(output / destination)
-    with io.StringIO(newline="") as stream:
-        writer = csv.DictWriter(
-            stream,
-            fieldnames=[
-                "run_id",
-                "rq",
-                "study",
-                "block",
-                "subject_id",
-                "issue_url",
-                "condition",
-                "planning_mode",
-                "model",
-                "provider",
-                "strictness",
-                "status",
-                "experiment_config",
-            ],
-        )
-        writer.writeheader()
-        for job, (filename, definition) in zip(jobs, definitions.items(), strict=True):
-            _atomic_write(
-                output / filename,
-                yaml.safe_dump(
-                    definition.model_dump(
-                        mode="json",
-                        exclude={"planning_mode"}
-                        if definition.planning_mode is None
-                        else set(),
-                    ),
-                    sort_keys=False,
-                ),
-            )
-            writer.writerow(
-                {
-                    "run_id": job.id,
-                    "rq": job.rq,
-                    "study": job.study,
-                    "block": job.block_key,
-                    "subject_id": job.subject_id,
-                    "issue_url": job.issue_url,
-                    "condition": job.condition,
-                    "planning_mode": job.planning_mode,
-                    "model": plan.campaign.model.alias,
-                    "provider": plan.campaign.model.provider,
-                    "strictness": definition.strictness,
-                    "status": definition.status,
-                    "experiment_config": filename,
-                }
-            )
-        registry = output / "executions.csv"
-        _atomic_write(registry, stream.getvalue())
-    return registry
-
-
-def resolve_execution_config(plan: CampaignPlan, configuration: Path) -> CampaignJob:
-    configuration = configuration.resolve()
-    sources = [
-        (job, Path(job.experiment_config))
-        for job in plan.jobs
-        if job.experiment_config and Path(job.experiment_config) == configuration
-    ]
-    if sources:
-        if len(sources) != 1:
-            raise ValueError(
-                "Experiment configuration does not identify a unique trial."
-            )
-        job, source_path = sources[0]
-        _frozen_bytes(plan, source_path)
-        return job
-    definition = StudyExecutionConfig.model_validate(
-        yaml.safe_load(configuration.read_text(encoding="utf-8"))
-    )
-    matches = [job for job in plan.jobs if job.id == definition.job_id]
-    if len(matches) != 1:
-        raise ValueError(
-            "Execution configuration does not identify a trial in this frozen plan."
-        )
-    job = matches[0]
-    if not _execution_matches(
-        definition, _execution_definition(plan, job, configuration.parent)
-    ):
-        raise ValueError(
-            "Execution configuration no longer matches the frozen trial; regenerate it from the qualified campaign."
-        )
-    return job
-
-
 def export_campaign(ledger: Path, output: Path) -> None:
     with closing(_connect(ledger)) as connection:
         connection.execute("BEGIN")
@@ -1157,28 +915,12 @@ def main(argv: list[str] | None = None) -> int:
         "--model",
         help="Override the campaign model with a registered alias before freezing the plan.",
     )
-    materializing = commands.add_parser(
-        "materialize",
-        help="Write one YAML per study execution and a CSV index, without running experiments.",
-    )
-    materializing.add_argument("--config", type=Path, required=True)
-    materializing.add_argument("--study", required=True)
-    materializing.add_argument("--output", type=Path, required=True)
-    materializing.add_argument(
-        "--model",
-        help="Override the campaign model with a registered alias in generated execution YAMLs.",
-    )
     running = commands.add_parser(
         "run", help="Explicitly execute eligible trials from an initialized ledger."
     )
     running.add_argument("--ledger", type=Path, required=True)
     running.add_argument("--max-trials", type=int, default=1)
     running.add_argument("--retry-failed", action="store_true")
-    running.add_argument(
-        "--execution-config",
-        type=Path,
-        help="Select a referenced experiment YAML or a materialized execution snapshot.",
-    )
     status = commands.add_parser("status")
     status.add_argument("--ledger", type=Path, required=True)
     exporting = commands.add_parser("export")
@@ -1188,7 +930,7 @@ def main(argv: list[str] | None = None) -> int:
     recovery.add_argument("--ledger", type=Path, required=True)
     recovery.add_argument("--acknowledge-workers-stopped", action="store_true")
     args = parser.parse_args(argv)
-    if args.action in {"plan", "materialize", "prepare-repositories"}:
+    if args.action in {"plan", "prepare-repositories"}:
         plan = (
             build_campaign_plan(args.config, model_alias=args.model)
             if getattr(args, "model", None) is not None
@@ -1196,12 +938,6 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.action == "prepare-repositories":
         print(json.dumps(prepare_campaign_repositories(plan), indent=2))
-        return 0
-    if args.action == "materialize":
-        registry = materialize_study(plan, args.study, args.output)
-        print(
-            f"Materialized {sum(job.study == args.study for job in plan.jobs)} execution YAMLs; CSV index: {registry}"
-        )
         return 0
     summary = None
     if args.action == "plan":
@@ -1217,7 +953,6 @@ def main(argv: list[str] | None = None) -> int:
                 ledger,
                 max_trials=args.max_trials,
                 retry_failed=args.retry_failed,
-                execution_config=args.execution_config,
             )
         elif args.action == "recover":
             recover_campaign(
