@@ -1,0 +1,20 @@
+conditions:
+- id: baseline
+  worker: baseline_prompt_only
+- id: supervised
+  worker: mcp_supervised
+order_seed: 20261110
+max_parallel_trials: 1
+max_attempts_per_trial: 2
+trial_timeout_seconds: 7200
+verification_timeout_seconds: 2400
+require_complete_blocks: true
+repair:
+  repair_mode: tree
+  repair_concurrency: 3
+  repair_agent_max_seconds: 1800
+  max_build_repair_attempts: 25
+  max_generation_concurrency: 3
+verification:
+  project_type: auto
+  language_overrides: {}

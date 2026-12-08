@@ -1,4 +1,6 @@
 subject_id: S006
+repository_url: https://github.com/nunit/nunit
+runtime_profile: swe_mcp_config.yaml
 issue_url: https://github.com/nunit/nunit/issues/5323
 base_commit: null
 repo_path: null

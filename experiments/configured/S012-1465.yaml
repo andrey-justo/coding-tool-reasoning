@@ -1,4 +1,6 @@
 subject_id: S012
+repository_url: https://github.com/autofac/Autofac
+runtime_profile: swe_mcp_config.yaml
 issue_url: https://github.com/autofac/Autofac/issues/1465
 base_commit: null
 repo_path: null

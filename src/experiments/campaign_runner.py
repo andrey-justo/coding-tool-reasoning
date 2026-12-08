@@ -145,7 +145,6 @@ def initialize_ledger(plan: CampaignPlan, ledger: Path | None = None) -> Path:
                 artifact_dir TEXT NOT NULL, return_code INTEGER, error TEXT, result TEXT,
                 PRIMARY KEY(job_id, number)
             );
-            CREATE TABLE IF NOT EXISTS pairs (id TEXT PRIMARY KEY, spec TEXT NOT NULL);
         """)
         existing = connection.execute(
             "SELECT value FROM metadata WHERE key='plan'"
@@ -171,10 +170,6 @@ def initialize_ledger(plan: CampaignPlan, ledger: Path | None = None) -> Path:
                 )
                 for position, job in enumerate(plan.jobs)
             ],
-        )
-        connection.executemany(
-            "INSERT INTO pairs VALUES (?,?)",
-            [(pair.id, pair.model_dump_json()) for pair in plan.pairs],
         )
     return path
 
@@ -695,46 +690,12 @@ def _campaign_progress(connection: sqlite3.Connection, plan: CampaignPlan) -> di
 
 def _summarize(plan: CampaignPlan, rows: list) -> dict:
     by_id = {row["id"]: row for row in rows}
-    studies = {}
-    for study in plan.campaign.studies:
-        jobs = [job for job in plan.jobs if job.study == study.id]
-        pairs = [pair for pair in plan.pairs if pair.study == study.id]
-        complete = []
-        eligible = []
-        for pair in pairs:
-            records = [by_id[pair.control_job], by_id[pair.treatment_job]]
-            if all(row["status"] == "completed" for row in records):
-                complete.append(pair.id)
-                results = [json.loads(row["result"]) for row in records]
-                if (
-                    all(
-                        result["gate_passed"] and result["m1_available"]
-                        for result in results
-                    )
-                    and len({result["protocol_sha256"] for result in results}) == 1
-                    and len({result["measurement_identity"] for result in results}) == 1
-                    and len({result["issue_context_sha256"] for result in results}) == 1
-                ):
-                    eligible.append(pair.id)
-        studies[study.id] = {
-            "planned_executions": len(jobs),
-            "execution_statuses": dict(
-                Counter(by_id[job.id]["status"] for job in jobs)
-            ),
-            "declared_blocks": len({(job.cohort, job.slot) for job in jobs}),
-            "assigned_tasks": len(
-                {
-                    (job.subject_id, job.issue_url)
-                    for job in jobs
-                    if job.subject_id and job.issue_url
-                }
-            ),
-            "unique_subjects": len({job.subject_id for job in jobs if job.subject_id}),
-            "comparisons": dict(Counter(pair.comparison for pair in pairs)),
-            "complete_pairs": len(complete),
-            "incomplete_pairs": len(pairs) - len(complete),
-            "gate_and_m1_eligible_pairs": len(eligible),
-        }
+    conditions = {
+        condition: dict(Counter(
+            by_id[job.id]["status"] for job in plan.jobs if job.condition == condition
+        ))
+        for condition in sorted({job.condition for job in plan.jobs})
+    }
     return {
         "campaign_id": plan.campaign.campaign_id,
         "mode": plan.campaign.mode,
@@ -743,21 +704,18 @@ def _summarize(plan: CampaignPlan, rows: list) -> dict:
         if plan.campaign.model.provider == "CopilotSDK"
         else "requested-not-independently-verified",
         "planned_executions": len(plan.jobs),
-        "planned_pair_records": len(plan.pairs),
+        "selected_tasks": len({job.task_config for job in plan.jobs}),
+        "planned_blocks": len({job.block_key for job in plan.jobs}),
         "execution_statuses": dict(Counter(row["status"] for row in rows)),
         "blocker_counts": dict(
             Counter(reason for job in plan.jobs for reason in job.blockers)
-        ),
-        "registry_rows": len(plan.registry_audit),
-        "malformed_registry_rows": sum(
-            bool(row["errors"]) for row in plan.registry_audit
         ),
         "exhausted_trials": sum(
             row["status"] in {"failed", "interrupted"}
             and row["attempts"] >= plan.campaign.execution.max_attempts_per_trial
             for row in rows
         ),
-        "studies": studies,
+        "conditions": conditions,
     }
 
 
@@ -802,11 +760,10 @@ def export_campaign(ledger: Path, output: Path) -> None:
             stream,
             fieldnames=[
                 "job_id",
-                "study",
+                "task_config",
                 "block",
                 "subject_id",
                 "issue_url",
-                "set",
                 "repetition",
                 "variant",
                 "condition",
@@ -820,11 +777,10 @@ def export_campaign(ledger: Path, output: Path) -> None:
             writer.writerow(
                 {
                     "job_id": job.id,
-                    "study": job.study,
+                    "task_config": job.task_config,
                     "block": job.block_key,
                     "subject_id": job.subject_id,
                     "issue_url": job.issue_url,
-                    "set": job.set_index,
                     "repetition": job.repetition,
                     "variant": job.variant,
                     "condition": job.condition,
@@ -834,31 +790,6 @@ def export_campaign(ledger: Path, output: Path) -> None:
                 }
             )
         _atomic_write(output / "executions.csv", stream.getvalue())
-    with io.StringIO(newline="") as stream:
-        writer = csv.DictWriter(
-            stream,
-            fieldnames=[
-                "pair_id",
-                "study",
-                "comparison",
-                "block",
-                "control_job",
-                "treatment_job",
-            ],
-        )
-        writer.writeheader()
-        writer.writerows(
-            {
-                "pair_id": pair.id,
-                "study": pair.study,
-                "comparison": pair.comparison,
-                "block": pair.block_key,
-                "control_job": pair.control_job,
-                "treatment_job": pair.treatment_job,
-            }
-            for pair in plan.pairs
-        )
-        _atomic_write(output / "pairs.csv", stream.getvalue())
 
 
 def prepare_campaign_repositories(plan: CampaignPlan) -> dict:
@@ -897,7 +828,7 @@ def prepare_campaign_repositories(plan: CampaignPlan) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Configure, inspect and resume paired study campaigns."
+        description="Configure, collect and resume campaign executions."
     )
     commands = parser.add_subparsers(dest="action", required=True)
     preparing = commands.add_parser(

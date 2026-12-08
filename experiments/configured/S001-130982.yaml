@@ -1,4 +1,6 @@
 subject_id: S001
+repository_url: https://github.com/dotnet/runtime
+runtime_profile: swe_mcp_config.yaml
 issue_url: https://github.com/dotnet/runtime/issues/130982
 base_commit: null
 repo_path: null
