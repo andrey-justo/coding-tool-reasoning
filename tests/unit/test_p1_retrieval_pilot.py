@@ -90,7 +90,7 @@ def pilot(tmp_path: Path) -> tuple[Path, PilotConfig]:
     path = tmp_path / "pilot.yaml"
     path.write_text(yaml.safe_dump(config.model_dump()), encoding="utf-8")
     (tmp_path / "task.yaml").write_text(
-        yaml.safe_dump({"issue_url": config.issue_url, "ai_use_approved": False}),
+        yaml.safe_dump({"issue_url": config.issue_url}),
         encoding="utf-8",
     )
     (tmp_path / "source.json").write_text(
@@ -236,7 +236,7 @@ def test_run_records_measurements_without_claiming_accuracy_or_planning(pilot):
     assert report["execution_status"] == "completed_instrumentation_only"
     assert report["scientific_status"] == "unqualified"
     assert report["model_calls"] == report["downloads"] == 0
-    assert report["source_task_binding"]["ai_use_approved"] is False
+    assert report["source_task_binding"]["issue_url"] == config.issue_url
     assert report["candidate_count"] == 2
     assert len(report["measurements"]) == 2
     first, repeat = report["measurements"]
