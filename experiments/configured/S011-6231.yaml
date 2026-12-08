@@ -1,4 +1,6 @@
 subject_id: S011
+repository_url: https://github.com/MassTransit/MassTransit
+runtime_profile: swe_mcp_config.yaml
 issue_url: https://github.com/MassTransit/MassTransit/issues/6231
 base_commit: null
 repo_path: null

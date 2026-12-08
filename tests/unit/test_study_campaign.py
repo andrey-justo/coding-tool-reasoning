@@ -78,7 +78,10 @@ def test_atomic_write_retries_windows_sharing_failure(tmp_path, monkeypatch, cap
 
 @pytest.mark.parametrize("winerror,attempts", [(5, 8), (32, 8), (None, 1)])
 def test_atomic_write_surfaces_persistent_or_unrelated_permission_errors(
-    tmp_path, monkeypatch, winerror, attempts,
+    tmp_path,
+    monkeypatch,
+    winerror,
+    attempts,
 ):
     target = tmp_path / "progress.json"
     target.write_text("original", encoding="utf-8")
@@ -101,25 +104,17 @@ def configured_plan():
 
 @pytest.fixture(scope="module")
 def multi_condition_plan(configured_plan, tmp_path_factory):
-    """Keep scheduler coverage independent of the active research campaign."""
     def change(data):
-        data["studies"].append({
-            "id": "strictness",
-            "rq": "test-only",
-            "cohort": "main",
-            "conditions": [
-                {"id": level, "worker": "mcp_supervised", "strictness": value}
-                for level, value in [("low", 0.2), ("medium", 0.5), ("high", 0.8)]
-            ],
-            "comparisons": [
-                {"id": f"{level}-vs-medium", "control": "medium", "treatment": level}
-                for level in ("low", "high")
-            ],
-        })
+        data["execution"]["conditions"] = [
+            {"id": level, "worker": "mcp_supervised", "strictness": value}
+            for level, value in [("low", 0.2), ("medium", 0.5), ("high", 0.8)]
+        ]
 
     return build_campaign_plan(
         temporary_manifest(
-            configured_plan, tmp_path_factory.mktemp("multi-condition"), change
+            configured_plan,
+            tmp_path_factory.mktemp("multi-condition"),
+            change,
         )
     )
 
@@ -134,14 +129,7 @@ def freeze(plan):
 @pytest.fixture
 def ready_plan(multi_condition_plan, tmp_path):
     plan = multi_condition_plan.model_copy(deep=True)
-    plan.campaign.studies = [
-        study for study in plan.campaign.studies if study.id == "strictness"
-    ]
-    plan.jobs = [job for job in plan.jobs if job.study == "strictness"][:6]
-    ids = {job.id for job in plan.jobs}
-    plan.pairs = [
-        pair for pair in plan.pairs if {pair.control_job, pair.treatment_job} <= ids
-    ]
+    plan.jobs = plan.jobs[:6]
     for index, job in enumerate(plan.jobs):
         job.blockers = []
         job.repo_path = str(tmp_path / f"repository-{index // 3}")
@@ -187,56 +175,29 @@ def temporary_manifest(plan, tmp_path, change):
     data = plan.campaign.model_dump(mode="json")
     data["config_root"] = str(WORKSPACE)
     change(data)
+    execution = tmp_path / "execution.yaml"
+    execution.write_text(yaml.safe_dump(data.pop("execution")), encoding="utf-8")
+    data["execution_config"] = str(execution)
+    data["model"].pop("provider", None)
     path = tmp_path / "campaign.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     return path
 
 
-def test_real_campaign_counts_exclude_deferred_studies(configured_plan):
-    assert len(configured_plan.jobs) == 120
-    assert len(configured_plan.pairs) == 60
-    assert Counter(job.study for job in configured_plan.jobs) == {
-        "effectiveness": 60,
-        "legacy-effectiveness": 60,
+def test_campaign_collects_only_selected_tasks_without_research_groups(configured_plan):
+    assert len(configured_plan.jobs) == 40
+    assert len({job.id for job in configured_plan.jobs}) == 40
+    assert len({job.task_config for job in configured_plan.jobs}) == 20
+    assert Counter(job.condition for job in configured_plan.jobs) == {
+        "baseline": 20,
+        "supervised": 20,
     }
-    assert {study.id for study in configured_plan.campaign.studies} == {
-        "effectiveness", "legacy-effectiveness",
-    }
-    assert len({job.id for job in configured_plan.jobs}) == 120
-    assert len({pair.id for pair in configured_plan.pairs}) == 60
     assert all(job.blockers for job in configured_plan.jobs)
-    assert len(configured_plan.registry_audit) == 72
-    assert sum(bool(row["errors"]) for row in configured_plan.registry_audit) == 53
-    assert (
-        len(
-            {
-                job.slot
-                for job in configured_plan.jobs
-                if job.study == "effectiveness" and job.subject_id
-            }
-        )
-        == 20
+    assert not any(
+        "data/subjects" in path.replace("\\", "/") for path in configured_plan.inputs
     )
-    assert (
-        len(
-            {
-                job.slot
-                for job in configured_plan.jobs
-                if job.study == "legacy-effectiveness" and job.subject_id
-            }
-        )
-        == 6
-    )
-    assert (
-        len(
-            {
-                job.subject_id
-                for job in configured_plan.jobs
-                if job.study == "effectiveness" and job.subject_id
-            }
-        )
-        == 10
-    )
+    assert "studies" not in configured_plan.campaign.model_dump()
+    assert "pairs" not in configured_plan.model_dump()
     verify_plan_inputs(configured_plan)
 
 
@@ -266,36 +227,23 @@ def test_plan_expansion_is_deterministic(configured_plan):
 
 
 @pytest.mark.parametrize(
-    "change, message",
+    "field,value",
     [
-        (lambda data: data["model"].update(seed=1), "CopilotSDK"),
-        (lambda data: data.update(mode="confirmatory"), "confirmatory"),
-        (lambda data: data["studies"][0].update(cohort="unknown"), "unknown cohort"),
-        (
-            lambda data: data["studies"][0]["conditions"].append(
-                data["studies"][0]["conditions"][0]
-            ),
-            "unique",
-        ),
-        (
-            lambda data: data["studies"][0]["comparisons"][0].update(control="unknown"),
-            "distinct declared",
-        ),
-        (
-            lambda data: data["studies"][0]["conditions"][0].update(strictness=0.5),
-            "baseline parameter",
-        ),
-        (
-            lambda data: data["cohorts"]["main"]["bindings"].update(unknown={}),
-            "unknown task slots",
-        ),
+        ("studies", []),
+        ("cohorts", {}),
+        ("planned_runs_registry", "old-runs.csv"),
+        ("available_models", "unused.yaml"),
+        ("runtime_profile", "unused.yaml"),
+        ("execution", {}),
     ],
 )
-def test_manifest_validation(configured_plan, change, message):
-    data = configured_plan.campaign.model_dump(mode="json")
-    change(data)
-    with pytest.raises(ValidationError, match=message):
-        StudyCampaign.model_validate(data)
+def test_removed_manifest_fields_are_rejected(configured_plan, tmp_path, field, value):
+    path = temporary_manifest(configured_plan, tmp_path, lambda data: None)
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data[field] = value
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        build_campaign_plan(path)
 
 
 def test_confirmatory_requires_sampling_controls(configured_plan):
@@ -306,29 +254,28 @@ def test_confirmatory_requires_sampling_controls(configured_plan):
         StudyCampaign.model_validate(data)
 
 
-def test_cannot_freeze_an_unused_models_file(configured_plan, tmp_path):
-    path = temporary_manifest(
-        configured_plan,
-        tmp_path,
-        lambda data: data.update(available_models="not-used.yaml"),
-    )
-    with pytest.raises(ValueError, match="application-root"):
+@pytest.mark.parametrize(
+    "change,message",
+    [
+        (lambda data: data["model"].update(seed=1), "CopilotSDK"),
+        (lambda data: data.update(mode="confirmatory"), "confirmatory"),
+    ],
+)
+def test_inferred_provider_validates_sampling_controls(
+    configured_plan, tmp_path, change, message
+):
+    path = temporary_manifest(configured_plan, tmp_path, change)
+    with pytest.raises(ValidationError, match=message):
         build_campaign_plan(path)
 
 
 def test_duplicate_tasks_require_repetitions(configured_plan, tmp_path):
-    def change(data):
-        data["cohorts"]["main"]["bindings"]["set01-task02"] = {
-            "subject_id": "S001",
-            "issue_url": "https://github.com/dotnet/aspnetcore/issues/131001",
-        }
-        data["cohorts"]["main"]["bindings"]["set01-task01"] = {
-            "subject_id": "S001",
-            "issue_url": "https://github.com/dotnet/aspnetcore/issues/131001",
-        }
-
-    path = temporary_manifest(configured_plan, tmp_path, change)
-    with pytest.raises(ValueError, match="Duplicate cohort tasks"):
+    path = temporary_manifest(
+        configured_plan,
+        tmp_path,
+        lambda data: data["subjects_registry"].append(data["subjects_registry"][0]),
+    )
+    with pytest.raises(ValueError, match="Duplicate tasks"):
         build_campaign_plan(path)
 
 
@@ -398,8 +345,6 @@ def test_resume_preserves_completed_attempts_and_pairs(ready_plan):
     ledger = initialize_ledger(ready_plan)
     first = run_campaign(ledger, max_trials=6, worker=successful_worker)
     assert first["execution_statuses"] == {"completed": 6}
-    assert first["studies"]["strictness"]["complete_pairs"] == 4
-    assert first["studies"]["strictness"]["gate_and_m1_eligible_pairs"] == 4
     progress_path = Path(first["progress_path"])
     progress = json.loads(progress_path.read_text(encoding="utf-8"))
     assert progress["completed_tasks"] == progress["processed_tasks"] == 6
@@ -439,21 +384,21 @@ def test_failed_scientific_gate_is_not_execution_failure_or_auto_retry(
     worker = Mock(return_value=successful_result(gate=gate, measured=measured))
     summary = run_campaign(ledger, max_trials=6, worker=worker)
     assert summary["execution_statuses"] == {"completed": 6}
-    assert summary["studies"]["strictness"]["complete_pairs"] == 4
-    assert summary["studies"]["strictness"]["gate_and_m1_eligible_pairs"] == 0
     run_campaign(ledger, max_trials=6, retry_failed=True, worker=worker)
     assert worker.call_count == 6
 
 
-def test_pair_measurement_scope_must_match(ready_plan):
+def test_different_measurement_scopes_remain_in_collected_results(ready_plan):
     ledger = initialize_ledger(ready_plan)
 
     def worker(job, plan, directory, execution_id, stop):
         return successful_result(identity=canonical_hash(job.condition))
 
     summary = run_campaign(ledger, max_trials=6, worker=worker)
-    assert summary["studies"]["strictness"]["complete_pairs"] == 4
-    assert summary["studies"]["strictness"]["gate_and_m1_eligible_pairs"] == 0
+    assert summary["execution_statuses"] == {"completed": 6}
+    results = [json.loads(row["result"]) for row in ledger_rows(ledger, "jobs")]
+    assert len({result["measurement_identity"] for result in results}) == 3
+    assert "studies" not in summary
 
 
 def test_repository_serialization_and_parallelism(ready_plan):
@@ -544,8 +489,8 @@ def test_exports_include_blocked_incomplete_and_all_attempts(ready_plan, tmp_pat
     assert rows[0]["status"] == "blocked"
     assert json.loads(rows[0]["blockers"]) == ["Test-only blocker."]
     assert len(json.loads((output / "attempts.json").read_text(encoding="utf-8"))) == 1
-    with (output / "pairs.csv").open(encoding="utf-8", newline="") as stream:
-        assert len(list(csv.DictReader(stream))) == 4
+    assert not (output / "pairs.csv").exists()
+    assert all(row["task_config"] for row in rows)
 
 
 def report_for(job, plan, execution_id="test-execution"):
@@ -773,7 +718,7 @@ def test_worker_timeout_records_failure_and_cleans_only_owned_process(
     cleanup.assert_called_once_with(process)
 
 
-def test_issue_context_drift_prevents_pair_eligibility(ready_plan):
+def test_different_issue_contexts_are_retained_for_human_evaluation(ready_plan):
     ledger = initialize_ledger(ready_plan)
 
     def worker(job, plan, directory, execution_id, stop):
@@ -782,8 +727,9 @@ def test_issue_context_drift_prevents_pair_eligibility(ready_plan):
         return result
 
     summary = run_campaign(ledger, max_trials=6, worker=worker)
-    assert summary["studies"]["strictness"]["complete_pairs"] == 4
-    assert summary["studies"]["strictness"]["gate_and_m1_eligible_pairs"] == 0
+    assert summary["execution_statuses"] == {"completed": 6}
+    results = [json.loads(row["result"]) for row in ledger_rows(ledger, "jobs")]
+    assert len({result["issue_context_sha256"] for result in results}) == 3
 
 
 def test_explicit_runtime_is_shared_across_subject_roots(
@@ -816,8 +762,10 @@ def test_main_study_cli_forwards_action_and_flags(monkeypatch):
     dispatch.assert_called_once_with(["plan", "--config", "experiments\\campaign.yaml"])
 
 
-def test_qualified_strictness_block_is_runnable_but_baseline_pair_is_not(
-    multi_condition_plan, worker_plan, tmp_path
+def test_shared_complete_block_policy_controls_dispatch_eligibility(
+    configured_plan,
+    worker_plan,
+    tmp_path,
 ):
     repo = tmp_path / "subject"
     subprocess.run(["git", "init", str(repo)], check=True, capture_output=True)
@@ -835,54 +783,58 @@ def test_qualified_strictness_block_is_runnable_but_baseline_pair_is_not(
             "commit",
             "--allow-empty",
             "-m",
-            "Test fixture",
+            "Fixture",
         ],
         check=True,
         capture_output=True,
     )
     revision = subprocess.check_output(
-        ["git", "-C", str(repo), "rev-parse", "HEAD"], text=True
+        ["git", "-C", str(repo), "rev-parse", "HEAD"],
+        text=True,
     ).strip()
-    anchor = multi_condition_plan.jobs[0]
-
-    def change(data):
-        data["cohorts"]["main"] = {
-            "sets": 1,
-            "tasks_per_set": 1,
-            "bindings": {
-                "set01-task01": {
-                    "subject_id": anchor.subject_id,
-                    "issue_url": anchor.issue_url,
-                    "repo_path": str(repo),
-                    "base_commit": revision,
-                    "structural_config": worker_plan.jobs[0].structural_config,
-                }
-            },
-        }
-
-    plan = build_campaign_plan(temporary_manifest(multi_condition_plan, tmp_path, change))
-    strict = [job for job in plan.jobs if job.study == "strictness"]
-    assert len(strict) == 3
-    assert all(not job.blockers for job in strict)
-    assert {job.repository_key for job in strict} == {str((repo / ".git").resolve())}
-    assert all(job.runtime.verification.language_overrides == {} for job in strict)
-    supervised = next(
-        job
-        for job in plan.jobs
-        if job.study == "effectiveness" and job.worker == "mcp_supervised"
+    task = yaml.safe_load(
+        Path(configured_plan.jobs[0].task_config).read_text(encoding="utf-8")
     )
+    task.update(
+        repo_path=str(repo),
+        base_commit=revision,
+        structural_config=worker_plan.jobs[0].structural_config,
+    )
+    task_path = tmp_path / "task.yaml"
+    task_path.write_text(yaml.safe_dump(task), encoding="utf-8")
+    path = temporary_manifest(
+        configured_plan,
+        tmp_path,
+        lambda data: data.update(subjects_registry=[str(task_path)]),
+    )
+    blocked = build_campaign_plan(path)
+    supervised = next(job for job in blocked.jobs if job.worker == "mcp_supervised")
     assert supervised.blockers == ["A matched condition in this block is blocked."]
-    verify_plan_inputs(plan)
+    execution_path = tmp_path / "execution.yaml"
+    execution = yaml.safe_load(execution_path.read_text(encoding="utf-8"))
+    execution["require_complete_blocks"] = False
+    execution_path.write_text(yaml.safe_dump(execution), encoding="utf-8")
+    independent = build_campaign_plan(path)
+    supervised = next(job for job in independent.jobs if job.worker == "mcp_supervised")
+    assert not supervised.blockers
+    assert supervised.repository_key == str((repo / ".git").resolve())
+    assert supervised.runtime.verification.language_overrides == {}
+    assert next(
+        job for job in independent.jobs if job.worker == "baseline_prompt_only"
+    ).blockers
+    verify_plan_inputs(independent)
 
 
 def test_non_original_variants_cannot_silently_repeat_the_original_prompt(
-    configured_plan, tmp_path
+    configured_plan,
+    tmp_path,
 ):
-    def change(data):
-        study = next(item for item in data["studies"] if item["id"] == "effectiveness")
-        study["variants"] = ["original", "p01"]
-
-    plan = build_campaign_plan(temporary_manifest(configured_plan, tmp_path, change))
+    path = temporary_manifest(
+        configured_plan,
+        tmp_path,
+        lambda data: data["execution"].update(variants=["original", "p01"]),
+    )
+    plan = build_campaign_plan(path)
     variants = [job for job in plan.jobs if job.variant == "p01"]
     assert variants
     assert all(
@@ -894,46 +846,25 @@ def test_non_original_variants_cannot_silently_repeat_the_original_prompt(
     assert all(
         "Non-original prompt variants are not supported by this campaign planner."
         not in job.blockers
-        for job in plan.jobs if job.variant == "original"
+        for job in plan.jobs
+        if job.variant == "original"
     )
 
 
-def test_mismatching_task_yaml_cannot_replace_csv_anchors(configured_plan, tmp_path):
-    with (WORKSPACE / "data" / "subjects" / "experiment_runs.csv").open(
-        newline="", encoding="utf-8-sig"
-    ) as stream:
-        reader = csv.DictReader(stream)
-        fields = reader.fieldnames
-        rows = list(reader)
-    mismatching = tmp_path / "wrong-task.yaml"
-    mismatching.write_text(
-        yaml.safe_dump(
-            {
-                "subject_id": "S999",
-                "issue_url": "https://github.com/wrong/repo/issues/1",
-            }
-        ),
-        encoding="utf-8",
+def test_task_repository_must_match_issue(configured_plan, tmp_path):
+    task = yaml.safe_load(
+        Path(configured_plan.jobs[0].task_config).read_text(encoding="utf-8")
     )
-    reference = rows[0]["experiment_config"]
-    for row in rows:
-        if row["experiment_config"] == reference:
-            row["experiment_config"] = str(mismatching)
-    registry = tmp_path / "runs.csv"
-    with registry.open("w", encoding="utf-8", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=fields)
-        writer.writeheader()
-        writer.writerows(rows)
+    task["repository_url"] = "https://github.com/wrong/repo"
+    target = tmp_path / "task.yaml"
+    target.write_text(yaml.safe_dump(task), encoding="utf-8")
     path = temporary_manifest(
         configured_plan,
         tmp_path,
-        lambda data: data.update(planned_runs_registry=str(registry)),
+        lambda data: data.update(subjects_registry=[str(target)]),
     )
-    plan = build_campaign_plan(path)
-    job = plan.jobs[0]
-    assert job.subject_id == configured_plan.jobs[0].subject_id
-    assert job.issue_url == configured_plan.jobs[0].issue_url
-    assert any("conflicts with its CSV" in blocker for blocker in job.blockers)
+    with pytest.raises(ValueError, match="conflicts with the configured repository"):
+        build_campaign_plan(path)
 
 
 def test_frozen_bytes_support_bom_without_rereading(ready_plan):
@@ -970,17 +901,13 @@ def test_active_conditions_are_frozen_directly_in_ledger(configured_plan, tmp_pa
     with sqlite3.connect(ledger) as connection:
         connection.row_factory = sqlite3.Row
         frozen = load_plan(connection)
-    assert len(frozen.jobs) == 120
-    assert {job.study for job in frozen.jobs} == {
-        "effectiveness", "legacy-effectiveness",
-    }
+    assert len(frozen.jobs) == 40
     blocks = {}
     for job in frozen.jobs:
         blocks.setdefault(job.block_key, set()).add(job.condition)
-    assert len(blocks) == 60
+    assert len(blocks) == 20
     assert all(
-        conditions == {"baseline", "supervised"}
-        for conditions in blocks.values()
+        conditions == {"baseline", "supervised"} for conditions in blocks.values()
     )
     assert not list(tmp_path.rglob("*.yaml"))
 
@@ -1108,19 +1035,22 @@ def test_repository_start_folder_and_managed_worktree_paths(
     referenced_campaign, tmp_path, existing
 ):
     data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
-    data["repositories"] = {
+    execution_path = Path(data["execution_config"])
+    execution = yaml.safe_load(execution_path.read_text(encoding="utf-8"))
+    execution["repositories"] = {
         "root": str(tmp_path / "cache"),
         "worktree_root": str(tmp_path / "worktrees"),
     }
+    execution_path.write_text(yaml.safe_dump(execution), encoding="utf-8")
     target = tmp_path / "task.yaml"
-    reference = data["cohorts"]["development"]["bindings"]["set01-task01"]
+    reference = data["subjects_registry"][0]
     task = yaml.safe_load(Path(reference).read_text(encoding="utf-8"))
     task.update(
         base_commit="a" * 40,
         repo_path=str(tmp_path / "existing") if existing else None,
     )
     target.write_text(yaml.safe_dump(task), encoding="utf-8")
-    data["cohorts"]["development"]["bindings"]["set01-task01"] = str(target)
+    data["subjects_registry"][0] = str(target)
     referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
     plan = build_campaign_plan(referenced_campaign)
     assert len({job.repo_path for job in plan.jobs}) == 1
@@ -1139,7 +1069,7 @@ def test_repository_preparation_cli_deduplicates_without_launching_or_freezing(
     ready_plan, tmp_path, monkeypatch
 ):
     plan = ready_plan.model_copy(deep=True)
-    plan.campaign.repositories = RepositoryPreparationConfig(
+    plan.campaign.execution.repositories = RepositoryPreparationConfig(
         root=str(tmp_path / "cache"), worktree_root=str(tmp_path / "worktrees")
     )
     for index, job in enumerate(plan.jobs):
@@ -1172,8 +1102,7 @@ def test_repository_preparation_cli_deduplicates_without_launching_or_freezing(
     monkeypatch.setattr(campaign_runner, "initialize_ledger", initialize)
     monkeypatch.setattr(campaign_runner, "run_campaign", run)
     assert (
-        campaign_runner.main(["prepare-repositories", "--config", "campaign.yaml"])
-        == 0
+        campaign_runner.main(["prepare-repositories", "--config", "campaign.yaml"]) == 0
     )
     assert prepare.call_count == 2
     record = json.loads(
@@ -1197,8 +1126,8 @@ def test_model_campaigns_share_balanced_sources_but_isolate_outputs(ablation_pla
     sonnet = build_campaign_plan(
         Path(ablation_plan.manifest_path).with_name("campaign-sonnet.yaml")
     )
-    assert sonnet.campaign.studies == ablation_plan.campaign.studies
-    assert sonnet.campaign.cohorts == ablation_plan.campaign.cohorts
+    assert sonnet.campaign.execution == ablation_plan.campaign.execution
+    assert sonnet.campaign.subjects_registry == ablation_plan.campaign.subjects_registry
     assert sonnet.campaign.execution.repair == ablation_plan.campaign.execution.repair
     assert (
         sonnet.campaign.execution.verification
@@ -1211,7 +1140,7 @@ def test_model_campaigns_share_balanced_sources_but_isolate_outputs(ablation_pla
         job.id for job in ablation_plan.jobs
     )
     for plan in (ablation_plan, sonnet):
-        assert len(plan.jobs) == len(plan.pairs) == 30
+        assert len(plan.jobs) == 30
         assert len({job.slot for job in plan.jobs}) == 10
         assert Counter(job.planning_mode for job in plan.jobs) == {
             "none": 10,
@@ -1222,19 +1151,17 @@ def test_model_campaigns_share_balanced_sources_but_isolate_outputs(ablation_pla
     assert {job.task_config for job in sonnet.jobs} == {
         job.task_config for job in ablation_plan.jobs
     }
-    assert {
-        job.slot: Path(job.task_config).name for job in ablation_plan.jobs
-    } == {
-        "set01-task01": "S001-130982.yaml",
-        "set01-task02": "S002-67858.yaml",
-        "set01-task03": "S003-3123.yaml",
-        "set01-task04": "S004-2211.yaml",
-        "set01-task05": "S005-8349.yaml",
-        "set01-task06": "S011-306.yaml",
-        "set01-task07": "S012-1493.yaml",
-        "set01-task08": "S009-38032.yaml",
-        "set01-task09": "S010-3086.yaml",
-        "set01-task10": "S006-5323.yaml",
+    assert {job.slot: Path(job.task_config).name for job in ablation_plan.jobs} == {
+        "task01": "S001-130982.yaml",
+        "task02": "S002-67858.yaml",
+        "task03": "S003-3123.yaml",
+        "task04": "S004-2211.yaml",
+        "task05": "S005-8349.yaml",
+        "task06": "S011-306.yaml",
+        "task07": "S012-1493.yaml",
+        "task08": "S009-38032.yaml",
+        "task09": "S010-3086.yaml",
+        "task10": "S006-5323.yaml",
     }
     assert all(
         Path(job.task_config) in map(Path, plan.inputs)
@@ -1259,30 +1186,29 @@ def test_ablation_mode_cannot_run_even_if_blockers_are_cleared(
 
 @pytest.fixture
 def referenced_campaign(ablation_plan, tmp_path):
-    data = ablation_plan.campaign.model_dump(mode="json")
-    data["config_root"] = str(WORKSPACE)
-    cohort = data["cohorts"]["development"]
-    reference = cohort["bindings"]["set01-task01"]
     task = yaml.safe_load(
-        (WORKSPACE / reference.replace("\\", "/")).read_text(encoding="utf-8")
+        Path(ablation_plan.jobs[0].task_config).read_text(encoding="utf-8")
     )
     target = tmp_path / "task.yaml"
     target.write_text(yaml.safe_dump(task), encoding="utf-8")
-    cohort.update(tasks_per_set=1, bindings={"set01-task01": str(target)})
-    path = tmp_path / "campaign.yaml"
-    path.write_text(yaml.safe_dump(data), encoding="utf-8")
-    return path
+    return temporary_manifest(
+        ablation_plan,
+        tmp_path,
+        lambda data: data.update(subjects_registry=[str(target)]),
+    )
 
 
 def test_ablation_rejects_partial_or_duplicate_mode_definitions(referenced_campaign):
     data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
-    condition = data["studies"][0]["conditions"][0]
+    path = Path(data["execution_config"])
+    execution = yaml.safe_load(path.read_text(encoding="utf-8"))
+    condition = execution["conditions"][0]
     condition["planning_mode"] = None
-    referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
+    path.write_text(yaml.safe_dump(execution), encoding="utf-8")
     with pytest.raises(ValidationError, match="distinct explicit modes"):
         build_campaign_plan(referenced_campaign)
     condition["planning_mode"] = "generic"
-    referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
+    path.write_text(yaml.safe_dump(execution), encoding="utf-8")
     with pytest.raises(ValidationError, match="distinct explicit modes"):
         build_campaign_plan(referenced_campaign)
 
@@ -1310,7 +1236,7 @@ def test_model_override_preserves_and_validates_sampling_controls(
     path = temporary_manifest(
         ablation_plan,
         tmp_path,
-        lambda data: data["model"].update(alias="gpt-4", provider="LocalAI", seed=1),
+        lambda data: data["model"].update(alias="gpt-4", seed=1),
     )
     with pytest.raises(ValidationError, match="CopilotSDK"):
         build_campaign_plan(path, model_alias="copilot-gpt-5.3-codex")
@@ -1327,31 +1253,42 @@ def test_shared_conditions_and_task_inputs_are_frozen(referenced_campaign):
     with pytest.raises(ValueError, match="Frozen campaign input"):
         verify_plan_inputs(plan)
     updated = build_campaign_plan(referenced_campaign)
-    assert all(job.issue_context_cutoff == task["issue_context_cutoff"] for job in updated.jobs)
+    assert all(
+        job.issue_context_cutoff == task["issue_context_cutoff"] for job in updated.jobs
+    )
     data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
-    data["studies"][0]["conditions"][0]["strictness"] = 0.65
-    referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
+    execution_path = Path(data["execution_config"])
+    execution = yaml.safe_load(execution_path.read_text(encoding="utf-8"))
+    execution["conditions"][0]["strictness"] = 0.65
+    execution_path.write_text(yaml.safe_dump(execution), encoding="utf-8")
     with pytest.raises(ValueError, match="Frozen campaign input"):
         verify_plan_inputs(updated)
     changed = build_campaign_plan(referenced_campaign)
-    assert next(job for job in changed.jobs if job.condition == "no-plan").runtime.judging.strictness == 0.65
+    assert (
+        next(
+            job for job in changed.jobs if job.condition == "no-plan"
+        ).runtime.judging.strictness
+        == 0.65
+    )
     assert changed.plan_sha256 != plan.plan_sha256
 
 
-@pytest.mark.parametrize("change", ["missing", "duplicate", "incomplete", "legacy"])
+@pytest.mark.parametrize(
+    "change", ["missing", "duplicate", "legacy", "missing-profile"]
+)
 def test_shared_ablation_rejects_invalid_inputs(referenced_campaign, change):
     data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
-    study = data["studies"][0]
     if change == "missing":
-        data["cohorts"]["development"]["bindings"]["set01-task01"] = "missing.yaml"
+        data["subjects_registry"][0] = "missing.yaml"
     elif change == "duplicate":
-        cohort = data["cohorts"]["development"]
-        cohort["tasks_per_set"] = 2
-        cohort["bindings"]["set01-task02"] = cohort["bindings"]["set01-task01"]
-    elif change == "incomplete":
-        study["conditions"].pop()
+        data["subjects_registry"].append(data["subjects_registry"][0])
+    elif change == "missing-profile":
+        task_path = Path(data["subjects_registry"][0])
+        task = yaml.safe_load(task_path.read_text(encoding="utf-8"))
+        task["runtime_profile"] = "missing.yaml"
+        task_path.write_text(yaml.safe_dump(task), encoding="utf-8")
     else:
-        study["experiments"] = ["obsolete-per-execution.yaml"]
+        data["studies"] = []
     referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
     with pytest.raises((ValueError, FileNotFoundError)):
         build_campaign_plan(referenced_campaign)
@@ -1359,11 +1296,12 @@ def test_shared_ablation_rejects_invalid_inputs(referenced_campaign, change):
 
 def test_shared_plan_expands_every_task_arm_and_repetition(ablation_plan, tmp_path):
     path = temporary_manifest(
-        ablation_plan, tmp_path,
-        lambda data: data["studies"][0].update(repetitions=2),
+        ablation_plan,
+        tmp_path,
+        lambda data: data["execution"].update(repetitions=2),
     )
     plan = build_campaign_plan(path)
-    assert len(plan.jobs) == len(plan.pairs) == 60
+    assert len(plan.jobs) == 60
     assert len({job.slot for job in plan.jobs}) == 10
     blocks = {}
     for job in plan.jobs:
@@ -1373,10 +1311,99 @@ def test_shared_plan_expands_every_task_arm_and_repetition(ablation_plan, tmp_pa
     assert not list(tmp_path.rglob("*-plan.yaml"))
 
 
-@pytest.mark.parametrize("field,value", [
-    ("ai_use_approved", True),
-    ("paraphrases_file", "paraphrases.json"),
-])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("ai_use_approved", True),
+        ("paraphrases_file", "paraphrases.json"),
+    ],
+)
 def test_removed_task_fields_are_rejected(field, value):
     with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
         SubjectBinding.model_validate({field: value})
+
+
+def test_task_profiles_are_preserved_overridden_and_frozen(referenced_campaign):
+    data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
+    directory = referenced_campaign.parent
+    task = yaml.safe_load(
+        Path(data["subjects_registry"][0]).read_text(encoding="utf-8")
+    )
+    execution_path = Path(data["execution_config"])
+    execution = yaml.safe_load(execution_path.read_text(encoding="utf-8"))
+    execution.pop("repair")
+    execution.pop("verification")
+    execution["conditions"] = [{"id": "collect", "worker": "mcp_supervised"}]
+    data["subjects_registry"] = []
+    profiles = []
+    for index in (1, 2):
+        runtime = SweMcpConfig()
+        runtime.planning.max_steps = index + 4
+        runtime.execution.repair_agent_max_seconds = index * 100
+        profile = directory / f"runtime-{index}.yaml"
+        profile.write_text(
+            yaml.safe_dump(runtime.model_dump(mode="json")), encoding="utf-8"
+        )
+        profiles.append(profile)
+        task.update(
+            issue_url=f"{task['repository_url']}/issues/{index}",
+            runtime_profile=str(profile),
+        )
+        task_path = directory / f"task-{index}.yaml"
+        task_path.write_text(yaml.safe_dump(task), encoding="utf-8")
+        data["subjects_registry"].append(str(task_path))
+    execution_path.write_text(yaml.safe_dump(execution), encoding="utf-8")
+    referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
+    plan = build_campaign_plan(referenced_campaign)
+    assert len(plan.jobs) == 2
+    assert [job.runtime.execution.repair_agent_max_seconds for job in plan.jobs] == [
+        100,
+        200,
+    ]
+    assert all(str(profile) in plan.inputs for profile in profiles)
+    assert Path(plan.ledger_path) == Path(plan.artifact_root) / "ledger.sqlite"
+
+    execution["repair"] = {"repair_agent_max_seconds": 300}
+    execution_path.write_text(yaml.safe_dump(execution), encoding="utf-8")
+    updated = build_campaign_plan(referenced_campaign)
+    assert [job.runtime.execution.repair_agent_max_seconds for job in updated.jobs] == [
+        300,
+        300,
+    ]
+    assert [job.runtime.planning.max_steps for job in updated.jobs] == [5, 6]
+    profiles[0].write_text("planning: {max_steps: 7}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Frozen campaign input"):
+        verify_plan_inputs(updated)
+
+
+def test_duplicate_anchors_in_different_files_require_repetitions(referenced_campaign):
+    data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
+    task = yaml.safe_load(
+        Path(data["subjects_registry"][0]).read_text(encoding="utf-8")
+    )
+    task["repository_url"] += ".git"
+    task["issue_url"] += "/"
+    duplicate = referenced_campaign.with_name("duplicate-task.yaml")
+    duplicate.write_text(yaml.safe_dump(task), encoding="utf-8")
+    data["subjects_registry"].append(str(duplicate))
+    referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate tasks"):
+        build_campaign_plan(referenced_campaign)
+
+
+@pytest.mark.parametrize(
+    "change,message",
+    [
+        (lambda data: data["conditions"].append(data["conditions"][0]), "unique"),
+        (lambda data: data.update(conditions=[]), "at least 1"),
+        (lambda data: data.update(variants=["original", "original"]), "unique"),
+    ],
+)
+def test_invalid_shared_execution_is_rejected(referenced_campaign, change, message):
+    data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
+    path = Path(data["execution_config"])
+    execution = yaml.safe_load(path.read_text(encoding="utf-8"))
+    change(execution)
+    path.write_text(yaml.safe_dump(execution), encoding="utf-8")
+    with pytest.raises(ValidationError, match=message):
+        build_campaign_plan(referenced_campaign)
