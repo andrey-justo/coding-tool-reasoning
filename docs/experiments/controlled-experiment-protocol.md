@@ -597,6 +597,53 @@ a model-generation seed. The worker currently uses the application-root
 `available_models.yaml`, so alternate model registry paths are rejected.
 Credentials belong in environment variables, not campaign files or snapshots.
 
+### Shared ablation plan template
+
+Use the [pilot campaign](../../experiments/planning-ablation-pilot/campaign.yaml)
+as a complete template. An ablation is an ordinary study: select task YAMLs
+once in its cohort, then declare its arms and comparisons once. Every selected
+task receives every arm for each repetition and variant; expansion goes directly
+into the ledger, not into task-by-arm YAML files. Inline task bindings and the
+existing CSV import remain supported.
+
+For example, replace the template's `cohorts` and `studies` sections with:
+
+```yaml
+cohorts:
+  development:
+    sets: 1
+    tasks_per_set: 1
+    bindings:
+      set01-task01: experiments\configured\S001-130982.yaml
+studies:
+  - id: planning-ablation
+    rq: RQ2
+    cohort: development
+    repetitions: 1
+    variants: [original]
+    conditions:
+      - {id: no-plan, worker: mcp_supervised, planning_mode: none, strictness: 0.5}
+      - {id: generic-plan, worker: mcp_supervised, planning_mode: generic, strictness: 0.5}
+      - {id: grounded-plan, worker: mcp_supervised, planning_mode: grounded, strictness: 0.5}
+    comparisons:
+      - {id: grounded-vs-no-plan, control: no-plan, treatment: grounded-plan}
+      - {id: grounded-vs-generic, control: generic-plan, treatment: grounded-plan}
+      - {id: generic-vs-no-plan, control: no-plan, treatment: generic-plan}
+```
+
+Task references resolve from `config_root` and are frozen with the campaign.
+Changing a task or the shared plan requires a new plan and ledger.
+Keep the pilot's existing root-relative settings when copying this example.
+The supplied Codex and [Sonnet campaign](../../experiments/planning-ablation-pilot/campaign-sonnet.yaml)
+preserve the same ten-task pilot selection, three arms and three comparisons:
+30 executions and 30 comparison records per model, with isolated outputs.
+To change the sample, edit cohort bindings; to change the ablation, edit the
+shared conditions/comparisons. There is no separate ablation configuration type.
+Planning modes remain unimplemented/unqualified and all pilot jobs remain
+blocked; generating the plan does not execute or qualify these interventions.
+
+### Planning and execution commands
+
 ```powershell
 python -m src.main study plan --config experiments\campaign.yaml --export out\studies\exploratory-v1\exports
 python -m src.main study status --ledger out\studies\exploratory-v1\ledger.sqlite
