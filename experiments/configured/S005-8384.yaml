@@ -1,4 +1,6 @@
 subject_id: S005
+repository_url: https://github.com/akkadotnet/akka.net
+runtime_profile: swe_mcp_config.yaml
 issue_url: https://github.com/akkadotnet/akka.net/issues/8384
 base_commit: null
 repo_path: null

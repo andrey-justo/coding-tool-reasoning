@@ -1,4 +1,6 @@
 subject_id: S004
+repository_url: https://github.com/serilog/serilog
+runtime_profile: swe_mcp_config.yaml
 issue_url: https://github.com/serilog/serilog/issues/2211
 base_commit: null
 repo_path: null
