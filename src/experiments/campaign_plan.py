@@ -9,7 +9,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 import yaml
 from pydantic import Field
@@ -18,13 +18,9 @@ from src.evaluation.metrics.structural import canonical_hash
 from src.evaluation.structural_analysis import StructuralAnalysisConfig
 from src.experiments.repository_prepare import validate_worktree
 from src.models.study_campaign import (
-    CohortSpec,
     PlanningMode,
     StudyCampaign,
-    StudyCondition,
-    StudyExperimentConfig,
     StudyModel,
-    StudySpec,
     SubjectBinding,
 )
 from src.models.swe_config import SweMcpConfig
@@ -46,7 +42,6 @@ class CampaignJob(StudyModel):
     condition: str
     worker: str
     planning_mode: PlanningMode | None = None
-    experiment_config: str | None = None
     task_config: str | None = None
     block_key: str
     subject_id: str | None
@@ -270,76 +265,6 @@ class _StudyTask:
     source_runs: list[str] = field(default_factory=list)
     config_error: str | None = None
     task_config: Path | None = None
-    experiments: list[tuple[Path, StudyExperimentConfig]] = field(default_factory=list)
-
-
-def _referenced_tasks(
-    study: StudySpec,
-    cohort: CohortSpec,
-    manifest: Path,
-    pin: Callable[[str], Path],
-) -> list[_StudyTask]:
-    if cohort.import_planned_rq or cohort.bindings:
-        raise ValueError(
-            "Referenced experiments own their task bindings; do not also import or override cohort tasks."
-        )
-    slots = {
-        f"set{group:02d}-task{task:02d}": group
-        for group in range(1, cohort.sets + 1)
-        for task in range(1, cohort.tasks_per_set + 1)
-    }
-    tasks: dict[str, _StudyTask] = {}
-    seen: set[Path] = set()
-    conditions: dict[str, tuple[str, PlanningMode | None]] = {}
-    for reference in study.experiments:
-        path = pin(str(_resolve(manifest.parent, reference)))
-        if path in seen:
-            raise ValueError("Experiment references resolve to the same YAML.")
-        seen.add(path)
-        experiment = StudyExperimentConfig.model_validate(
-            yaml.safe_load(path.read_text(encoding="utf-8"))
-        )
-        if experiment.slot not in slots:
-            raise ValueError("Experiment references an unknown cohort slot.")
-        task_path = pin(str(_resolve(path.parent, experiment.task_config)))
-        binding = SubjectBinding.model_validate(
-            yaml.safe_load(task_path.read_text(encoding="utf-8"))
-        )
-        task = tasks.setdefault(
-            experiment.slot,
-            _StudyTask(
-                experiment.slot, slots[experiment.slot], binding, task_config=task_path
-            ),
-        )
-        if task.task_config != task_path:
-            raise ValueError(
-                "Conditions in one task slot must reference the same task YAML."
-            )
-        condition = experiment.condition
-        meaning = (condition.worker, condition.planning_mode)
-        if conditions.setdefault(condition.id, meaning) != meaning:
-            raise ValueError(
-                "A study condition must retain the same worker and planning mode."
-            )
-        task.experiments.append((path, experiment))
-    anchors = [
-        (task.binding.subject_id, task.binding.issue_url) for task in tasks.values()
-    ]
-    if len(anchors) != len(set(anchors)):
-        raise ValueError("Duplicate tasks must use repetitions, not multiple slots.")
-    for task in tasks.values():
-        blocks: dict[tuple[int, str], list[StudyExperimentConfig]] = {}
-        for _, experiment in task.experiments:
-            blocks.setdefault((experiment.repetition, experiment.variant), []).append(
-                experiment
-            )
-        for experiments in blocks.values():
-            data = study.model_dump(exclude={"experiments"})
-            data["conditions"] = [
-                experiment.condition.model_dump() for experiment in experiments
-            ]
-            StudySpec.model_validate(data)
-    return list(tasks.values())
 
 
 def build_campaign_plan(
@@ -432,6 +357,12 @@ def build_campaign_plan(
         for index, (slot, group) in enumerate(slots):
             proposal = proposed[index] if index < len(proposed) else {}
             override = cohort.bindings.get(slot)
+            task_config = None
+            if isinstance(override, str):
+                task_config = pin(override)
+                override = SubjectBinding.model_validate(
+                    yaml.safe_load(task_config.read_text(encoding="utf-8"))
+                )
             values = {
                 key: proposal[key]
                 for key in ("subject_id", "issue_url")
@@ -447,6 +378,7 @@ def build_campaign_plan(
                     binding,
                     proposal.get("source_runs", []),
                     proposal.get("config_error"),
+                    task_config=task_config,
                 )
             )
         anchors = [
@@ -468,36 +400,16 @@ def build_campaign_plan(
         ) / "repository-preparation.json"
         if preparation_record.is_file():
             pin(str(preparation_record))
-    referenced_paths: set[Path] = set()
     for study in campaign.studies:
         cohort = campaign.cohorts[study.cohort]
-        tasks = (
-            _referenced_tasks(study, cohort, manifest, pin)
-            if study.experiments
-            else cohorts[study.cohort]
-        )
-        for task in tasks:
+        for task in cohorts[study.cohort]:
             slot, set_index, binding = task.slot, task.set_index, task.binding
             source_runs, config_error = task.source_runs, task.config_error
-            blocks: dict[tuple[int, str], list[tuple[StudyCondition, Path | None]]] = {}
-            if study.experiments:
-                for path, experiment in task.experiments:
-                    if path in referenced_paths:
-                        raise ValueError(
-                            "An experiment YAML cannot be referenced by multiple studies."
-                        )
-                    referenced_paths.add(path)
-                    blocks.setdefault(
-                        (experiment.repetition, experiment.variant), []
-                    ).append((experiment.condition, path))
-            else:
-                blocks = {
-                    (repetition, variant): [
-                        (condition, None) for condition in study.conditions
-                    ]
-                    for repetition in range(1, study.repetitions + 1)
-                    for variant in study.variants
-                }
+            blocks = {
+                (repetition, variant): study.conditions
+                for repetition in range(1, study.repetitions + 1)
+                for variant in study.variants
+            }
             subject = subjects.get(binding.subject_id or "")
             common = []
             if config_error:
@@ -614,7 +526,7 @@ def build_campaign_plan(
             elif campaign.mode == "confirmatory" or any(
                 condition.planning_mode is not None
                 for entries in blocks.values()
-                for condition, _ in entries
+                for condition in entries
             ):
                 common.append(
                     "Confirmatory or planning-ablation blocks require a historical evidence cutoff."
@@ -625,7 +537,7 @@ def build_campaign_plan(
                 seed = canonical_hash([campaign.execution.order_seed, block])
                 random.Random(int(seed, 16)).shuffle(conditions)
                 block_jobs = []
-                for condition, experiment_path in conditions:
+                for condition in conditions:
                     resolved_runtime = runtime.model_copy(deep=True)
                     if condition.strictness is not None:
                         resolved_runtime.judging.strictness = condition.strictness
@@ -654,9 +566,6 @@ def build_campaign_plan(
                         condition=condition.id,
                         worker=condition.worker,
                         planning_mode=condition.planning_mode,
-                        experiment_config=str(experiment_path)
-                        if experiment_path
-                        else None,
                         task_config=str(task.task_config) if task.task_config else None,
                         block_key=block,
                         subject_id=binding.subject_id,
