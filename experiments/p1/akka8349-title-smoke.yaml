@@ -1,0 +1,22 @@
+schema_version: 1
+pilot_id: p1-akka8349-title-smoke-v1
+purpose: instrumentation_only
+source_task_config: ..\configured\S005-8349.yaml
+source_report: ..\..\reports\pilot2_akka_8349_20261026T204534Z.json
+issue_url: https://github.com/akkadotnet/akka.net/issues/8349
+repo_path: C:\Users\andreyjusto\workspace\workspace-experiments-repos\akka.net
+base_commit: b3a28318f460d40bd02c8c7b27d96f4566a4e822
+query: "Serialization.V2: source generator can't handle collection fields"
+query_evidence: cached_title_only_pre_solution_status_unverified
+strategies: [filename, tfidf, ast, graph_memory, hybrid]
+order_seed: 20261121
+context_budgets_bytes: [4096, 8192, 16384]
+per_file_context_bytes: 2048
+max_context_files: 20
+strategy_timeout_seconds: 120
+total_timeout_seconds: 600
+git_timeout_seconds: 30
+max_snapshot_bytes: 67108864
+max_candidate_files: 5000
+artifact_root: ..\..\out\studies\p1-akka8349-title-smoke-v1
+planning_enabled: false

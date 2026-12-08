@@ -119,7 +119,7 @@ sequenceDiagram
     participant A as Concern Assets Loader
     participant L as LLM Agent
 
-    C->>M: plan_swe_code_change(problem_description, nfr_focus)
+    C->>M: plan_swe_code_change(problem_description)
     M->>K: load() if needed
     K-->>M: nodes and edges
     M-->>C: CodeGenPlan
@@ -142,7 +142,7 @@ sequenceDiagram
 
 | Stage | Input Objects | Output Objects |
 |---|---|---|
-| Stage 1 Planning | problem description, optional target language, optional NFR focus, SweMcpConfig, SweKnowledgeBase | CodeGenPlan |
+| Stage 1 Planning | problem description, optional target language, SweMcpConfig, SweKnowledgeBase; NFRs inferred from evidence | CodeGenPlan |
 | Stage 2a Context Build | CodeGenPlan, SweKnowledgeBase, concern templates/data | SweContext |
 | Stage 2b Judge/Explain | SweContext, original code, modified code, SweKnowledgeBase, SweMcpConfig | SweCodeChangeExplanation |
 

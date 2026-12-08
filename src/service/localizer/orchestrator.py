@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from src.models.localizer.models import (
     LocalizationHit,
     LocalizationStrategy,
     LocalizerResult,
+    StrategyMeasurement,
 )
 from src.service.localizer.discovery import discover_repository_code_files
 from src.service.localizer.strategies.ast_matching import AstMatchingStrategy
@@ -104,17 +106,29 @@ class RepositoryIssueLocalizer:
         issue_text: str,
         candidate_paths: list[str] | None = None,
     ) -> LocalizerResult:
+        started = time.perf_counter()
         candidates = candidate_paths or discover_repository_code_files(repo_path)
         if not candidates:
-            return LocalizerResult(selected_files=[], details=[])
+            return LocalizerResult(
+                selected_files=[], details=[], candidate_count=0,
+                elapsed_seconds=time.perf_counter() - started,
+            )
 
         aggregate: dict[str, LocalizationHit] = {
             path: LocalizationHit(path=path, score=0.0, reasons=[])
             for path in candidates
         }
 
+        measurements: list[StrategyMeasurement] = []
         for strategy in self.strategies:
+            strategy_started = time.perf_counter()
             strategy_hits = strategy.score(repo_path, issue_text, candidates)
+            measurements.append(StrategyMeasurement(
+                name=strategy.name,
+                elapsed_seconds=time.perf_counter() - strategy_started,
+                hit_count=sum(hit.score > 0 for hit in strategy_hits.values()),
+                weight=self.strategy_weights.get(strategy.name, 1.0),
+            ))
             if not strategy_hits:
                 continue
 
@@ -160,4 +174,8 @@ class RepositoryIssueLocalizer:
             }
             for item in ranked
         ]
-        return LocalizerResult(selected_files=selected, details=details)
+        return LocalizerResult(
+            selected_files=selected, details=details, candidate_count=len(candidates),
+            elapsed_seconds=time.perf_counter() - started,
+            strategy_measurements=measurements,
+        )
