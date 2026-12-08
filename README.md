@@ -247,6 +247,174 @@ provenance separately from LLM judgment and build/test gates.
 See [the M-1 specification](docs/requirements/metrics.md) for formulas, schemas,
 collector requirements and the evidence-only CLI usable as a CI regression gate.
 Production rule mappings still need pre-registration; test fixtures are synthetic.
+### Human-reference metric comparison
+
+#### Corrected source metrics (new measurements only)
+
+Before a fresh comparison run, reconcile **each** report's original controls:
+
+```powershell
+python -m src.experiments.reconcile_rerun --matrix out\studies\p2-m1-representation-20261201\matrix.json --output out\studies\NEW-archived-settings --readability-model-config out\tools\readability-bw\model-config.json
+```
+
+This preparation-only command verifies frozen report hashes, available archived
+invocation/runtime fingerprints, repair settings and recorded supervisor limits.
+It writes a JSON/CSV reconciliation and isolated candidate configurations without
+model calls, repository changes or execution. Exit **2** means unresolved blockers,
+not a completed executable cohort. Candidate configurations with blockers must
+not be launched. Outputs cannot overwrite an existing reconciliation.
+
+Missing runtime snapshots, obsolete repair strategies, configuration-schema
+drift and unknown whole-run limits remain explicit blockers; current defaults
+are not historical evidence. Elapsed duration is not a recorded timeout.
+The same model/issue does not imply the same controls. In particular, keep the
+archived per-command verification timeout distinct from the repair budget and
+the whole-workflow timeout. Preserve archived semantic-similarity and review
+settings rather than disabling them implicitly. Reconciled settings alone do
+not prove historical source/template/provider equivalence or exact replication.
+
+New experiments use `source-functions-v2`, not the historical heuristics:
+
+- **Complexity:** Lizard 1.26.1 with its cognitive extension. Files are parsed
+  separately; comments are syntax-masked, strings preserved, and per-function
+  scores summed. Comment directives cannot suppress measurements. Record the
+  per-function distribution: adding useful functions can increase the sum.
+- **Readability:** the actual Buse-Weimer classifier, with comments inside
+  outer callable snippets, plus a separately labeled comment-masked debug
+  ablation. Scores are equal-weight snippet means, not a file-level model.
+  Higher means the classifier predicts more readable, not proven maintenance
+  quality. Its training domain is Java; C#/Python use is exploratory transfer.
+  Leading comments outside callable spans are not included.
+- Synthetic file banners never enter these measurements. Pass source files
+  separately from prompt/report text. Invalid syntax is reported unavailable,
+  not repaired or scored as zero.
+- Neither readability variant enters M-1. Existing structural M-1 keeps its
+  noncomment source-line policy and independent qualification requirements.
+  Historical reports and the maintainer comparator's default legacy mode are unchanged.
+
+Configure `--readability-model-config PATH` for the experiment runner or
+metrics-only replay. JSON keys are `java`, `jar`, `jar_sha256`, and `source_url`;
+paths may be relative to that JSON. Without a configured model, readability is
+explicitly unavailable, never replaced with the old formula.
+
+The [research tool archive](https://dibt-research.unimol.it/report/readability/files/readability.zip)
+contains the BW scorer in `rsm.jar`. The required entry point is
+`raykernel.apps.readability.eval.Main`; **`java -jar rsm.jar` runs a different
+Scalabrino model**. Keep downloaded binaries outside source control, register
+their SHA-256, and respect their distribution terms. The local verified cache
+uses `out\tools\readability-bw\model-config.json`.
+
+```powershell
+python -m src.experiments.metric_replay --report REPORT.json --readability-model-config out\tools\readability-bw\model-config.json --output out\studies\NEW-replay.json
+```
+
+Replay requires genuine hashed before/final snapshots, checks the pinned
+baseline and original scope, and refuses to overwrite output. Do not recover
+missing AI final source from an initial proposal or substitute a maintainer fix.
+The dashboard's historical readability-proxy field does not ingest authentic
+BW scores as if they were the same instrument.
+
+##### Production/test separation and whole-project replay
+
+Pass `--source-scope-config PATH` to the experiment runner or metrics replay.
+The JSON policy uses canonical Git-relative file paths or directory prefixes
+(ending in `/`). The longest matching rule wins; no match is **unclassified**.
+Rules are explicit: a product library called `Polly.Testing` or `Akka.TestKit`
+must not be mistaken for a test suite merely because of its name.
+A test-harness module can also contain `src/main/java` files that belong to
+the test scope; register module-specific rules rather than trusting that suffix.
+
+```json
+{
+  "policy_id": "library-source-roles-v1",
+  "rules": {
+    "src/Library/": "production",
+    "src/Library.Testing/": "production",
+    "src/Library.Tests/": "test",
+    "benchmarks/": "auxiliary"
+  }
+}
+```
+
+With a policy, production is the primary view; test, auxiliary, unclassified
+and all-source diagnostics remain separate. Existing top-level metrics are
+retained as an all-source compatibility view, not silently redefined.
+New `source_scopes` blocks retain the policy, fingerprint, per-file inventory,
+classification completeness and independent group measurements. Unknown files
+block classified production/test scores until the policy is completed. An empty
+production scope is unavailable, **not zero maintainability burden**. A rejected
+test/auxiliary file does not discard independently measurable production code.
+Registered structural M-1 collection uses production files when a policy is
+provided; it retains its separate qualification requirements and records that scope.
+Without a policy, historical collection behavior remains unchanged.
+
+Normal runs still measure complete **selected files**, not only diff lines.
+Use the reusable offline command for the larger tracked-source context:
+
+```powershell
+python -m src.experiments.metric_replay --report REPORT.json --source-scope-config SCOPES.json --readability-model-config out\tools\readability-bw\model-config.json --whole-project --output out\studies\NEW-project-replay.json
+```
+
+Whole-project replay requires a policy covering the complete inventory. It reads
+the pinned Git tree and overlays verified final snapshots without touching the
+working tree, running builds/tests, retrieving GitHub data or generating code.
+Without a saved final Git tree, that reconstruction is conditional on the
+snapshots covering all final source edits; it does not independently establish
+that no other candidate files changed. Verification outcomes remain as recorded.
+It covers all tracked regular files in the snapshot's declared source languages
+(`.java`, `.cs`, `.py`), including tracked generated files; it is **not** an exact
+native Compile inventory. Other languages and untracked build outputs are not
+silently claimed as measured. Supply `--after-commit COMMIT` for a saved final tree
+when deletions or empty files need disambiguation; final source changes outside
+the captured snapshot are rejected. C# syntax/framework/define context still
+requires a suitable registered compiler profile; one profile is not automatically
+native-equivalent for every project in a solution. Parser gaps remain unavailable.
+Large projects can take substantially longer than selected-file replay.
+
+Replay also accepts a scope policy without a BW model for complexity-only
+diagnostics; readability stays explicitly unavailable. Collection failures are
+retained per group, and partial aggregate replay exits 2 rather than claiming success.
+For matched maintainer comparisons, pass the **same** `--source-scope-config`
+and `--readability-model-config` to `src.experiments.human_reference`; its primary
+comparison then uses production and preserves the other scoped measurements.
+
+Generate the existing evidence dashboard from a folder of these replay outputs.
+It validates parent report hashes and treats a replay as a measurement view, not
+a new experiment. Keep selected-file and whole-project replays in separate input
+folders/dashboards: pooled extent summaries are rejected. The interactive scope
+selector, scope-specific growth groups, report CSV and production-primary static
+summary preserve missingness; older mixed reports cannot fill scoped values.
+No historical reports or existing dashboards are rewritten.
+
+##### Compiler-compatible C# measurement
+
+Tree-sitter rejection does not establish compiler-invalid C#. For modern syntax
+or conditional modifiers, opt into the local
+[Roslyn source adapter](tools/SourceMetricParser/Program.cs). It uses the pinned
+.NET 10.0.404 SDK's compiler assemblies, with no NuGet package dependencies:
+
+```powershell
+Push-Location tools\SourceMetricParser
+dotnet build -c Release --artifacts-path ..\..\out\tools\source-parser-build --output ..\..\out\tools\source-metric-parser
+Pop-Location
+python -m src.experiments.register_source_parser --assembly out\tools\source-metric-parser\SourceMetricParser.dll --project REPO\src\Library\Library.csproj --framework net10.0 --model-config out\tools\readability-bw\model-config.json --output out\studies\NEW-model-profile.json
+```
+
+Registration queries the selected project's language version and compilation
+symbols without restoring packages. The new JSON retains the BW registration
+and adds `csharp_parser` with adapter/compiler hashes, language, framework and
+defines. Use it with `--readability-model-config`. The chosen profile applies
+uniformly to that measurement scope; register separate profiles/comparisons
+where project symbols or frameworks differ. It is not automatic multi-project
+or multi-framework qualification.
+
+Comments retain their byte positions. Compiler-disabled text/directives are
+additionally masked for complexity, not rewritten in original BW snippets.
+Parser diagnostics remain unavailable scores, never zero or a partial-file sum.
+Record the instrument fingerprint and replay all retained eligible source pairs
+under the same registered profile before pooling corrected results.
+
+##### Configurable preflight, response contracts and saved repair
 
 ### Configured study campaigns
 

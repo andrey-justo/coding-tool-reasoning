@@ -145,6 +145,19 @@ def test_metrics_rows_includes_solid_and_semantic_metrics() -> None:
     assert "Similaridade semantica (CodeBERT)" in metrics
 
 
+def test_authentic_readability_and_comment_ablation_preserve_unavailability():
+    report = _base_report()
+    report["metrics"]["original"]["readability"].update({"buse_weimer": 0.2, "without_comments_debug": 0.1})
+    report["metrics"]["modified"]["readability"].update({"buse_weimer": None, "without_comments_debug": None})
+    report["metrics"]["delta"].update({"buse_weimer": None, "without_comments_debug": None})
+    rows = {row["metric"]: row for row in metrics_rows(report)}
+    assert rows["Buse-Weimer (model)"]["original"] == 0.2
+    assert rows["Buse-Weimer (model)"]["modified"] is None
+    assert rows["Buse-Weimer (model)"]["delta"] is None
+    assert rows["Buse-Weimer without comments (debug ablation; not M-1)"]["original"] == 0.1
+    assert "Buse-Weimer (proxy)" not in rows
+
+
 def test_m1_is_preserved_in_csv_and_markdown_with_provenance(tmp_path):
     report = _base_report()
     comparison = compare_structural_metrics(synthetic_input()).model_dump(mode="json")
@@ -251,6 +264,14 @@ def test_report_preserves_issue_evidence_discovery_and_ownership(tmp_path: Path)
         ],
     }
     report["mcp"]["plan"] = {
+        "semantic_review_policy": "advisory",
+        "implementation_plan_reviews": [
+            {
+                "approved": False,
+                "rationale": "Plan remains uncertain after bounded correction.",
+                "concerns": ["Counting test isolation needs verification."],
+            }
+        ],
         "nfr_discovery_source": "issue_evidence",
         "nfr_focus": ["Reliability", "Maintainability"],
         "nfr_discovery": [
@@ -307,6 +328,10 @@ def test_report_preserves_issue_evidence_discovery_and_ownership(tmp_path: Path)
         "Counter.cs::Increment",
         "Run counting test.",
         "No historical cutoff",
+        "Politica de revisao semantica: advisory",
+        "aprovada=False",
+        "Counting test isolation needs verification.",
+        "Execucao autonoma com ressalvas",
     ]:
         assert expected in text
 

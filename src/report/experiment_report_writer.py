@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+from src.evaluation.metrics.source_scopes import scope_deltas
+
 
 def _to_float(value: Any, default: float = 0.0) -> float:
     try:
@@ -64,6 +66,9 @@ def metrics_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
         bounded = _is_bounded_structural(protocol)
         score_unit = "bounded defect score [0,1]" if bounded else "severity-weighted findings / max(1, KLOC)"
         provenance = json.dumps({
+            "source_role": structural.get("source_role", "reported"),
+            "measurement_extent": structural.get("measurement_extent", "selected_files"),
+            "source_scope_policy_sha256": structural.get("source_scope_policy_sha256"),
             "protocol_sha256": comparison["protocol_sha256"],
             "protocol_id": protocol["protocol_id"],
             "mapping_version": protocol["mapping_version"],
@@ -210,10 +215,10 @@ def metrics_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
             },
             {
                 "dimension": "Legibilidade",
-                "metric": "Buse-Weimer (proxy)",
-                "original": original["readability"].get("buse_weimer_proxy"),
-                "modified": modified["readability"].get("buse_weimer_proxy"),
-                "delta": delta["buse_weimer_proxy"],
+                "metric": "Buse-Weimer (model)" if "buse_weimer" in original["readability"] else "Legacy formatting heuristic (not Buse-Weimer)",
+                "original": original["readability"].get("buse_weimer", original["readability"].get("buse_weimer_proxy")),
+                "modified": modified["readability"].get("buse_weimer", modified["readability"].get("buse_weimer_proxy")),
+                "delta": delta.get("buse_weimer", delta.get("buse_weimer_proxy")),
                 "unit": "ratio",
             },
             {
@@ -228,10 +233,114 @@ def metrics_rows(report: dict[str, Any]) -> list[dict[str, Any]]:
                 "delta": None,
                 "unit": "ratio",
             },
+            *([{
+                "dimension": "Legibilidade",
+                "metric": "Buse-Weimer without comments (debug ablation; not M-1)",
+                "original": original["readability"].get("without_comments_debug"),
+                "modified": modified["readability"].get("without_comments_debug"),
+                "delta": delta.get("without_comments_debug"),
+                "unit": "ratio",
+            }] if "buse_weimer" in original["readability"] else []),
         ]
     )
 
+    scoped_before, scoped_after = original.get("source_scopes"), modified.get("source_scopes")
+    if scoped_before or scoped_after:
+        if not scoped_before or not scoped_after:
+            raise ValueError("Source scopes must cover before and after.")
+        scoped_delta = scope_deltas(scoped_before, scoped_after)
+        for row in rows:
+            if row["dimension"] in {"Complexidade", "Legibilidade"}:
+                row["dimension"] += " (all sources; compatibility)"
+        for scope in ("production", "test", "auxiliary", "unclassified"):
+            for group, metric in (
+                ("complexity", "cyclomatic_complexity"),
+                ("complexity", "cognitive_complexity"),
+                ("readability", "buse_weimer"),
+            ):
+                rows.append({
+                    "dimension": f"Source scope: {scope}" + (" (primary)" if scope == "production" else ""),
+                    "metric": metric,
+                    "original": scoped_before["scopes"][scope][group].get(metric),
+                    "modified": scoped_after["scopes"][scope][group].get(metric),
+                    "delta": scoped_delta[scope][metric],
+                    "unit": "ratio" if group == "readability" else "score",
+                    "provenance": json.dumps({
+                        "source_role": scope,
+                        "measurement_extent": scoped_before["measurement_extent"],
+                        "policy_sha256": scoped_before["policy_sha256"],
+                        "unclassified": scoped_before["unclassified"],
+                        "m1_component": False,
+                    }, sort_keys=True),
+                })
+
+    pipeline = report["metrics"].get("pipeline")
+    if pipeline:
+        provenance = json.dumps({
+            "metric_version": pipeline["metric_version"],
+            "correctness_status": pipeline["correctness_status"],
+            "historical_reference_status": pipeline["historical_reference_status"],
+            "note": "Generated-change capture and historical overlap are not independent relevance/correctness metrics.",
+        }, sort_keys=True)
+        for name, value in pipeline["summary"].items():
+            rows.append({
+                "dimension": "Pipeline file lifecycle", "metric": name,
+                "original": None, "modified": value, "delta": None,
+                "unit": "ratio" if "capture" in name or "overlap" in name else "files",
+                "provenance": provenance,
+            })
+        for name, value in pipeline["stage_seconds"].items():
+            rows.append({
+                "dimension": "Pipeline effort", "metric": f"{name} elapsed",
+                "original": None, "modified": value, "delta": None,
+                "unit": "seconds (nested stages must not be summed)",
+                "provenance": provenance,
+            })
+        for item in pipeline["localization"]["strategies"]:
+            rows.append({
+                "dimension": "Pipeline effort",
+                "metric": f"localizer strategy {item['name']} elapsed",
+                "original": None, "modified": item["elapsed_seconds"], "delta": None,
+                "unit": "seconds (scoring contribution within configured bundle)",
+                "provenance": provenance,
+            })
+        rows.append({
+            "dimension": "Pipeline effort", "metric": "runner processing elapsed",
+            "original": None, "modified": pipeline.get("runner_processing_seconds"),
+            "delta": None, "unit": "seconds (excludes report writing)",
+            "provenance": provenance,
+        })
+        for name in ("baseline_source_text_bytes", "issue_text_bytes",
+                     "reported_plan_prompt_bytes", "canonical_context_payload_bytes"):
+            rows.append({
+                "dimension": "Pipeline context", "metric": name,
+                "original": None, "modified": pipeline["planning"][name],
+                "delta": None, "unit": "UTF-8 bytes (not model tokens)",
+                "provenance": provenance,
+            })
     return rows
+
+
+def write_file_trace_csv(csv_path: Path, files: list[dict[str, Any]]) -> None:
+    columns = [
+        "path", "localized", "localizer_rank", "localizer_score", "planned",
+        "plan_step_ids", "requirement_ids", "plan_actions", "generation_attempted",
+        "generation_elapsed_seconds", "reported_generation_prompt_bytes",
+        "generation_error", "apply_outcome", "initial_changed", "repair_event_count",
+        "repair_changed", "final_changed", "historical_changed", "baseline_status",
+        "baseline_sha256", "initial_sha256", "final_sha256", "correctness_status",
+        "final_source_available",
+    ]
+    csv_path.parent.mkdir(parents=True, exist_ok=True)
+    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=columns)
+        writer.writeheader()
+        for file in files:
+            row = {key: file.get(key) for key in columns}
+            row["repair_event_count"] = len(file["repair_events"])
+            for key in ("plan_step_ids", "requirement_ids", "plan_actions"):
+                row[key] = json.dumps(file[key], ensure_ascii=False)
+            writer.writerow(row)
 
 
 def write_csv_report(csv_path: Path, rows: list[dict[str, Any]]) -> None:
@@ -258,6 +367,7 @@ def write_markdown_report(
     json_path: Path,
     csv_path: Path,
     log_path: Path,
+    file_trace_csv_path: Path | None = None,
 ) -> None:
     verdict = _extract_verdict(report["mcp"].get("judgement"))
     run_config = report.get("run_config", {})
@@ -291,7 +401,8 @@ def write_markdown_report(
         lines.append("- M-1 mapping, instrument/version, ruleset, timestamps, scope and source hashes: retained in the JSON report.")
     elif structural:
         lines.append(f"- M-1: not-run ({structural['reason']})")
-    target_files = report["subject"].get("target_files") or []
+    execution_files = report["subject"].get("target_files") or []
+    target_files = report["subject"].get("localizer", {}).get("selected_files", execution_files)
     if target_files:
         lines.append(
             f"- Arquivos-alvo selecionados pelo localizador: {len(target_files)}"
@@ -300,6 +411,8 @@ def write_markdown_report(
             lines.append(f"  - {file_path}")
     else:
         lines.append("- Arquivos-alvo selecionados pelo localizador: 0")
+    if execution_files != target_files:
+        lines.append(f"- Execution files including repair additions: {len(execution_files)}")
     candidate_source = report["subject"].get("candidate_source", "n/a")
     lines.append(f"- Universo de candidatos: {candidate_source}")
     candidate_paths = report["subject"].get("candidate_paths") or []
@@ -345,6 +458,32 @@ def write_markdown_report(
                 )
         lines.append("")
 
+    pipeline = (report.get("metrics") or {}).get("pipeline")
+    if pipeline:
+        lines.append("## Pipeline file lifecycle")
+        lines.append("")
+        lines.append("- Changed is not corrected: no independent per-file correctness labels are inferred.")
+        lines.append("- Verification is block-level. Historical changes are an incomplete relevance proxy.")
+        lines.append(f"- Historical reference: {pipeline['historical_reference_status']}")
+        lines.append(f"- Localizer snapshot: {pipeline['localization']['scope_status']}")
+        lines.append("- UTF-8 byte counts are not model tokens; token usage remains unavailable.")
+        lines.append("")
+        lines.append("| File | Localized | Planned | Generation attempted | Repair events | Final changed | Historical changed |")
+        lines.append("|---|---|---|---|---:|---|---|")
+        for file in pipeline["files"]:
+            path = file["path"].replace("|", "\\|")
+            values = [
+                file["localized"], file["planned"], file["generation_attempted"],
+                len(file["repair_events"]), file["final_changed"], file["historical_changed"],
+            ]
+            lines.append(f"| {path} | " + " | ".join(_format_value(value) for value in values) + " |")
+        lines.append("")
+        lines.append("### Stage timings")
+        lines.append("")
+        lines.append("- Scoring contributions, total localization, verification calls and repair durations overlap; do not sum nested timings.")
+        for name, seconds in pipeline["stage_seconds"].items():
+            lines.append(f"- {name}: {_format_value(seconds)} seconds")
+        lines.append("")
     lines.append("## Configuracoes da Execucao")
     lines.append("")
     lines.append(f"- GitHub API base: {github_cfg.get('api_base', 'n/a')}")
@@ -367,6 +506,8 @@ def write_markdown_report(
     lines.append("")
     lines.append(f"- JSON detalhado: {json_path}")
     lines.append(f"- CSV de metricas: {csv_path}")
+    if file_trace_csv_path is not None:
+        lines.append(f"- [Per-file lifecycle CSV]({file_trace_csv_path.as_posix()})")
     lines.append(f"- Log de execucao: {log_path}")
     lines.append("")
     lines.append("## Logs e Ferramentas MCP")
@@ -434,6 +575,22 @@ def write_markdown_report(
             for check in step.get("validation") or []:
                 lines.append(f"  - Validacao: {check}")
         lines.append("")
+    reviews = plan.get("implementation_plan_reviews") or []
+    if reviews:
+        policy = plan.get("semantic_review_policy")
+        lines.append(f"- Politica de revisao semantica: {policy}")
+        for index, review in enumerate(reviews, start=1):
+            scope = "atual" if index == len(reviews) else "historico"
+            lines.append(
+                f"  - Revisao {index} ({scope}): aprovada={review.get('approved')}; "
+                f"{review.get('rationale')}"
+            )
+            for concern in review.get("concerns") or []:
+                lines.append(f"    - Ressalva: {concern}")
+        if policy == "advisory" and not reviews[-1].get("approved"):
+            lines.append(
+                "- Execucao autonoma com ressalvas; o parecer nao aprova o resultado final."
+            )
     lines.append(f"- Build status: {report['testability_gate']['build_status']}")
     lines.append(f"- Test status: {report['testability_gate']['test_status']}")
     lines.append(f"- Justificativa gate: {report['testability_gate']['reason']}")
@@ -532,25 +689,3 @@ def write_markdown_report(
 
     markdown_path.parent.mkdir(parents=True, exist_ok=True)
     markdown_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-
-
-def write_file_trace_csv(csv_path: Path, files: list[dict[str, Any]]) -> None:
-    columns = [
-        "path", "localized", "localizer_rank", "localizer_score", "planned",
-        "plan_step_ids", "requirement_ids", "plan_actions", "generation_attempted",
-        "generation_elapsed_seconds", "reported_generation_prompt_bytes",
-        "generation_error", "apply_outcome", "initial_changed", "repair_event_count",
-        "repair_changed", "final_changed", "historical_changed", "baseline_status",
-        "baseline_sha256", "initial_sha256", "final_sha256", "correctness_status",
-        "final_source_available",
-    ]
-    csv_path.parent.mkdir(parents=True, exist_ok=True)
-    with csv_path.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns)
-        writer.writeheader()
-        for file in files:
-            row = {key: file.get(key) for key in columns}
-            row["repair_event_count"] = len(file["repair_events"])
-            for key in ("plan_step_ids", "requirement_ids", "plan_actions"):
-                row[key] = json.dumps(file[key], ensure_ascii=False)
-            writer.writerow(row)

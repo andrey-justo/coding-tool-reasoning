@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from src.evaluation.metrics.structural import (
     compare_structural_metrics,
+    source_hash,
     validate_metric_sources,
 )
 from src.evaluation.structural_analysis import (
@@ -27,7 +28,14 @@ from src.evaluation.structural_analysis import (
 from src.experiments.issue_mcp_experiment import (
     _build_parser,
     _evaluate_structural_block,
+    _run_experiment,
 )
+from src.experiments.issue_mcp_experiment import (
+    main as experiment_main,
+)
+from src.experiments.metric_replay import main as replay_main
+from src.models.structural_metrics import MeasurementSnapshot
+from src.models.swe_config import SweMcpConfig
 from tests.unit.test_structural_metrics import (
     synthetic_input,
     synthetic_protocol,
@@ -397,6 +405,239 @@ def test_runner_uses_separate_snapshots_and_validates_actual_sources(
         ]
     )
     assert args.structural_analysis_config == str(config_path)
+
+
+def test_required_measurement_configuration_is_checked_before_network_or_inference(tmp_path):
+    args = _build_parser().parse_args([
+        "--issue-url", "https://github.com/o/r/issues/1",
+        "--repo-path", str(tmp_path), "--measurement-mode", "required",
+    ])
+    with pytest.raises(ValueError, match="needs --structural-analysis-config"):
+        _run_experiment(args)
+    args.structural_analysis_config = str(tmp_path / "invalid.json")
+    (tmp_path / "invalid.json").write_text("{}")
+    with pytest.raises(ValidationError):
+        _run_experiment(args)
+
+
+@pytest.mark.parametrize("measurement_mode", ["required", "capture"])
+def test_measurement_mode_captures_final_not_initial_sources_despite_failed_verification(
+    tmp_path, monkeypatch, measurement_mode,
+):
+    module = "src.experiments.issue_mcp_experiment"
+    config_path = tmp_path / "analysis.json"
+    config_path.write_text(_ruff_config().model_dump_json())
+    command = [
+        "--issue-url", "https://github.com/o/r/issues/1",
+        "--repo-path", str(tmp_path), "--measurement-mode", measurement_mode,
+        "--skip-semantic-similarity",
+    ]
+    if measurement_mode == "required":
+        command.extend(("--structural-analysis-config", str(config_path)))
+    args = _build_parser().parse_args(command)
+    before = "import os\n"
+    after = "value = 2\n"
+    gate = {"build_status": "fail", "test_status": "not-run", "reason": "Failed candidate."}
+    client = SimpleNamespace(
+        api_base="https://api.github.com", authenticated=False,
+        fetch_issue=lambda *_: {"title": "Fix value", "body": "Set the correct value."},
+        fetch_issue_comments=lambda *_, **__: [],
+    )
+    monkeypatch.setattr(f"{module}.GitHubIssueClient", lambda **_: client)
+    monkeypatch.setattr(f"{module}.SweMcpConfig.load", lambda *_: SweMcpConfig())
+    class Localizer:
+        DEFAULT_MIN_RELATIVE_SCORE = 0.5
+
+        def __init__(self, **_):
+            self.strategies = []
+            self.min_relative_score = 0.5
+
+    monkeypatch.setattr(f"{module}.RepositoryIssueLocalizer", Localizer)
+    monkeypatch.setattr(
+        f"{module}._localize_at_base_ref",
+        lambda **_: SimpleNamespace(selected_files=["a.py"], details=[]),
+    )
+    monkeypatch.setattr(f"{module}._planning_support_at_base_ref", lambda *_: {})
+    monkeypatch.setattr(f"{module}._resolve_head_ref", lambda *_: "HEAD")
+    monkeypatch.setattr(
+        f"{module}._run_git",
+        lambda _repo, command: "a" * 40 if command[0] == "rev-parse" else before,
+    )
+    monkeypatch.setattr(
+        f"{module}.build_pipeline_metrics",
+        lambda **_: {"metric_version": "test", "files": []},
+    )
+    calls = []
+
+    async def workflow(**_):
+        return {
+            "plan": {}, "context": {}, "judgement": {"overall_verdict": "rejected"},
+            "server": {"command": "unused", "args": [], "cwd": str(tmp_path)},
+            "tool_names": [], "verification": {"testability_gate": gate},
+            "initial_generated_code_by_file": {"a.py": "initial_wrong = 1\n"},
+            "generated_code_by_file": {"a.py": after},
+            "apply_results": {"a.py": {"generated_code": "stale_apply = 1\n"}},
+        }
+
+    def measure(*positional, **kwargs):
+        calls.append((positional, kwargs))
+        return {"status": "unavailable", "reason": "Synthetic analyzer failure."}
+
+    monkeypatch.setattr(f"{module}._run_mcp_workflow", workflow)
+    monkeypatch.setattr(f"{module}._evaluate_structural_block", measure)
+    report = _run_experiment(args)
+    assert len(calls) == 1
+    assert calls[0][0][3:5] == ({"a.py": before}, {"a.py": after})
+    assert report["testability_gate"] == gate
+    assert report["metrics"]["modified"]["complexity"]["cyclomatic_complexity"] == 0
+    snapshot = MeasurementSnapshot.model_validate(report["measurement_snapshot"])
+    assert snapshot.base_commit == "a" * 40
+    assert snapshot.after["a.py"].source == after
+    assert report["run_config"]["metrics"]["measurement_mode"] == measurement_mode
+    monkeypatch.setattr(f"{module}._run_experiment", lambda _: report)
+    monkeypatch.setattr(f"{module}.metrics_rows", lambda _: [])
+    for writer in (
+        "write_csv_report", "write_file_trace_csv", "write_log_report", "write_markdown_report",
+    ):
+        monkeypatch.setattr(f"{module}.{writer}", lambda *_, **__: None)
+    output = tmp_path / "saved.json"
+    assert experiment_main([
+        "--issue-url", "https://github.com/o/r/issues/1",
+        "--repo-path", str(tmp_path), "--measurement-mode", measurement_mode,
+        "--out-json", str(output), "--out-md", str(tmp_path / "saved.md"),
+        "--out-csv", str(tmp_path / "saved.csv"), "--out-log", str(tmp_path / "saved.log"),
+    ]) == (2 if measurement_mode == "required" else 0)
+    persisted = json.loads(output.read_text())
+    assert persisted["measurement_snapshot"] == report["measurement_snapshot"]
+    assert persisted["metrics"]["design_quality"]["structural"]["status"] == "unavailable"
+
+
+@pytest.mark.parametrize("failed_stage", ["before", "after"])
+def test_failed_stage_preserves_other_measurements_and_attempts_both(
+    tmp_path, monkeypatch, failed_stage,
+):
+    config = _ruff_config()
+    config_path = tmp_path / "analysis.json"
+    config_path.write_text(config.model_dump_json())
+    calls = []
+
+    @contextmanager
+    def snapshot(*_):
+        path = tmp_path / f"snapshot-{len(calls)}"
+        path.mkdir()
+        yield path
+
+    def collect(config, stage, repo, sources, config_dir):
+        calls.append(stage)
+        if stage == failed_stage:
+            raise RuntimeError("Instrument cannot analyze this snapshot.")
+        return collect_reports(config, stage, repo, sources, config_dir)
+
+    monkeypatch.setattr("src.experiments.issue_mcp_experiment._base_ref_worktree", snapshot)
+    monkeypatch.setattr("src.experiments.issue_mcp_experiment.collect_reports", collect)
+    result = _evaluate_structural_block(
+        str(config_path), tmp_path, "base",
+        {"a.py": "import os\n"}, {"a.py": "x = 1\n"}, [],
+    )
+    assert calls == ["before", "after"]
+    assert result["status"] == "unavailable"
+    assert "comparison" not in result
+    other = "after" if failed_stage == "before" else "before"
+    assert result["stages"][other]["status"] == "ok"
+    assert result["stages"][other]["reports"][0]["files"][0]["loc"] == 1
+
+
+def _saved_measurement_report(tmp_path):
+    before = "import os\n"
+    after = "x = 1\n"
+    return {
+        "issue": {"url": "https://github.com/o/r/issues/1"},
+        "subject": {"repo_path": str(tmp_path), "base_ref": "a" * 40, "target_files": ["a.py"]},
+        "testability_gate": {"build_status": "fail", "test_status": "not-run"},
+        "mcp": {"judgement": {"overall_verdict": "rejected"}},
+        "measurement_snapshot": MeasurementSnapshot(
+            base_commit="a" * 40,
+            before={"a.py": {"source": before, "sha256": source_hash(before)}},
+            after={"a.py": {"source": after, "sha256": source_hash(after)}},
+            baseline_status={"a.py": "git_source_string"},
+        ).model_dump(mode="json"),
+    }
+
+
+@pytest.mark.parametrize("external_snapshot", [False, True])
+def test_replay_measures_rejected_failed_verification_candidate_without_workflow(
+    tmp_path, monkeypatch, external_snapshot,
+):
+    report = _saved_measurement_report(tmp_path)
+    snapshot_path = tmp_path / "recovered.json"
+    if external_snapshot:
+        snapshot_path.write_text(json.dumps(report.pop("measurement_snapshot")))
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report))
+    config_path = tmp_path / "analysis.json"
+    config_path.write_text(_ruff_config().model_dump_json())
+    calls = []
+
+    @contextmanager
+    def snapshot(*_):
+        path = tmp_path / f"snapshot-{len(calls)}"
+        calls.append(path)
+        path.mkdir()
+        yield path
+
+    monkeypatch.setattr("src.experiments.issue_mcp_experiment._base_ref_worktree", snapshot)
+    monkeypatch.setattr("src.experiments.metric_replay._run_git", lambda *_: "import os\n")
+    monkeypatch.setattr(
+        "src.experiments.issue_mcp_experiment._run_mcp_workflow",
+        lambda *_args, **_kwargs: pytest.fail("Replay must not invoke generation."),
+    )
+    output = tmp_path / "replay.json"
+    command = [
+        "--report", str(report_path), "--structural-analysis-config", str(config_path),
+        "--output", str(output),
+    ]
+    if external_snapshot:
+        command.extend(("--snapshot", str(snapshot_path)))
+    assert replay_main(command) == 0
+    result = json.loads(output.read_text())
+    assert result["structural"]["comparison"]["effectiveness_verdict"] == "improved"
+    assert result["model_verdict"] == "rejected"
+    assert result["verification"]["build_status"] == "fail"
+    assert len(calls) == 2
+    assert json.loads(report_path.read_text()) == report
+    with pytest.raises(SystemExit):
+        replay_main(command)
+
+
+@pytest.mark.parametrize("problem", ["missing-snapshot", "tampered-source", "wrong-baseline", "wrong-scope"])
+def test_replay_records_unavailable_evidence_instead_of_guessing_final_sources(
+    tmp_path, monkeypatch, problem,
+):
+    report = _saved_measurement_report(tmp_path)
+    if problem == "missing-snapshot":
+        del report["measurement_snapshot"]
+    elif problem == "tampered-source":
+        report["measurement_snapshot"]["after"]["a.py"]["source"] = "different"
+    elif problem == "wrong-baseline":
+        report["subject"]["base_ref"] = "b" * 40
+    else:
+        report["subject"]["target_files"] = ["a.py", "omitted.py"]
+    report_path = tmp_path / "report.json"
+    report_path.write_text(json.dumps(report))
+    config_path = tmp_path / "analysis.json"
+    config_path.write_text(_ruff_config().model_dump_json())
+    monkeypatch.setattr(
+        "src.experiments.metric_replay._evaluate_structural_block",
+        lambda *_args, **_kwargs: pytest.fail("Untrusted snapshots must not be collected."),
+    )
+    output = tmp_path / "replay.json"
+    assert replay_main([
+        "--report", str(report_path), "--structural-analysis-config", str(config_path),
+        "--output", str(output),
+    ]) == 2
+    result = json.loads(output.read_text())
+    assert result["structural"]["status"] == "unavailable"
+    assert "comparison" not in result["structural"]
 
 
 def test_discovery_and_ci_regression_cli(tmp_path, capsys):
