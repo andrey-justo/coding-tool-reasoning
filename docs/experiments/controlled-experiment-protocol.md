@@ -495,7 +495,7 @@ must be qualified before running. This broad development task subset is not a
 qualified legacy cohort or an untouched held-out sample; Akka issue 8349 has
 already been explored.
 
-From the repository root, `--model` on `study materialize` and `study plan`
+From the repository root, `--model` on `study plan`
 overrides the alias using the
 existing model registry and validates its provider and sampling controls.
 Controls are not silently reset. Freeze the source configurations into a
