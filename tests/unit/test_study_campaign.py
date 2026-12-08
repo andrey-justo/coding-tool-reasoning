@@ -1113,17 +1113,14 @@ def test_repository_start_folder_and_managed_worktree_paths(
         "worktree_root": str(tmp_path / "worktrees"),
     }
     target = tmp_path / "task.yaml"
-    for reference in data["studies"][0]["experiments"]:
-        path = Path(reference)
-        experiment = yaml.safe_load(path.read_text(encoding="utf-8"))
-        task = yaml.safe_load(Path(experiment["task_config"]).read_text(encoding="utf-8"))
-        task.update(
-            base_commit="a" * 40,
-            repo_path=str(tmp_path / "existing") if existing else None,
-        )
-        target.write_text(yaml.safe_dump(task), encoding="utf-8")
-        experiment["task_config"] = str(target)
-        path.write_text(yaml.safe_dump(experiment), encoding="utf-8")
+    reference = data["cohorts"]["development"]["bindings"]["set01-task01"]
+    task = yaml.safe_load(Path(reference).read_text(encoding="utf-8"))
+    task.update(
+        base_commit="a" * 40,
+        repo_path=str(tmp_path / "existing") if existing else None,
+    )
+    target.write_text(yaml.safe_dump(task), encoding="utf-8")
+    data["cohorts"]["development"]["bindings"]["set01-task01"] = str(target)
     referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
     plan = build_campaign_plan(referenced_campaign)
     assert len({job.repo_path for job in plan.jobs}) == 1
@@ -1222,9 +1219,28 @@ def test_model_campaigns_share_balanced_sources_but_isolate_outputs(ablation_pla
             "grounded": 10,
         }
         assert all(job.blockers for job in plan.jobs)
-    assert {job.experiment_config for job in sonnet.jobs} == {
-        job.experiment_config for job in ablation_plan.jobs
+    assert {job.task_config for job in sonnet.jobs} == {
+        job.task_config for job in ablation_plan.jobs
     }
+    assert {
+        job.slot: Path(job.task_config).name for job in ablation_plan.jobs
+    } == {
+        "set01-task01": "S001-130982.yaml",
+        "set01-task02": "S002-67858.yaml",
+        "set01-task03": "S003-3123.yaml",
+        "set01-task04": "S004-2211.yaml",
+        "set01-task05": "S005-8349.yaml",
+        "set01-task06": "S011-306.yaml",
+        "set01-task07": "S012-1493.yaml",
+        "set01-task08": "S009-38032.yaml",
+        "set01-task09": "S010-3086.yaml",
+        "set01-task10": "S006-5323.yaml",
+    }
+    assert all(
+        Path(job.task_config) in map(Path, plan.inputs)
+        for plan in (ablation_plan, sonnet)
+        for job in plan.jobs
+    )
 
 
 @pytest.mark.parametrize("mode", ["none", "generic", "grounded"])
@@ -1245,17 +1261,14 @@ def test_ablation_mode_cannot_run_even_if_blockers_are_cleared(
 def referenced_campaign(ablation_plan, tmp_path):
     data = ablation_plan.campaign.model_dump(mode="json")
     data["config_root"] = str(WORKSPACE)
-    references = []
-    for reference in data["studies"][0]["experiments"][:3]:
-        source = Path(ablation_plan.manifest_path).parent / reference.replace("\\", "/")
-        experiment = yaml.safe_load(source.read_text(encoding="utf-8"))
-        experiment["task_config"] = str(
-            (source.parent / experiment["task_config"].replace("\\", "/")).resolve()
-        )
-        target = tmp_path / source.name
-        target.write_text(yaml.safe_dump(experiment), encoding="utf-8")
-        references.append(str(target))
-    data["studies"][0]["experiments"] = references
+    cohort = data["cohorts"]["development"]
+    reference = cohort["bindings"]["set01-task01"]
+    task = yaml.safe_load(
+        (WORKSPACE / reference.replace("\\", "/")).read_text(encoding="utf-8")
+    )
+    target = tmp_path / "task.yaml"
+    target.write_text(yaml.safe_dump(task), encoding="utf-8")
+    cohort.update(tasks_per_set=1, bindings={"set01-task01": str(target)})
     path = tmp_path / "campaign.yaml"
     path.write_text(yaml.safe_dump(data), encoding="utf-8")
     return path
@@ -1263,14 +1276,13 @@ def referenced_campaign(ablation_plan, tmp_path):
 
 def test_ablation_rejects_partial_or_duplicate_mode_definitions(referenced_campaign):
     data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
-    path = Path(data["studies"][0]["experiments"][0])
-    experiment = yaml.safe_load(path.read_text(encoding="utf-8"))
-    experiment["condition"]["planning_mode"] = None
-    path.write_text(yaml.safe_dump(experiment), encoding="utf-8")
+    condition = data["studies"][0]["conditions"][0]
+    condition["planning_mode"] = None
+    referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
     with pytest.raises(ValidationError, match="distinct explicit modes"):
         build_campaign_plan(referenced_campaign)
-    experiment["condition"]["planning_mode"] = "generic"
-    path.write_text(yaml.safe_dump(experiment), encoding="utf-8")
+    condition["planning_mode"] = "generic"
+    referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
     with pytest.raises(ValidationError, match="distinct explicit modes"):
         build_campaign_plan(referenced_campaign)
 
@@ -1304,56 +1316,61 @@ def test_model_override_preserves_and_validates_sampling_controls(
         build_campaign_plan(path, model_alias="copilot-gpt-5.3-codex")
 
 
-def test_authored_experiments_control_parameters_and_are_frozen(referenced_campaign):
+def test_shared_conditions_and_task_inputs_are_frozen(referenced_campaign):
     plan = build_campaign_plan(referenced_campaign)
     assert len(plan.jobs) == 3
-    job = plan.jobs[0]
-    path = Path(job.experiment_config)
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    data["condition"]["strictness"] = 0.65
-    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    task_path = Path(plan.jobs[0].task_config)
+    assert {job.task_config for job in plan.jobs} == {str(task_path)}
+    task = yaml.safe_load(task_path.read_text(encoding="utf-8"))
+    task["issue_context_cutoff"] = "2026-01-01T00:00:00Z"
+    task_path.write_text(yaml.safe_dump(task), encoding="utf-8")
     with pytest.raises(ValueError, match="Frozen campaign input"):
         verify_plan_inputs(plan)
     updated = build_campaign_plan(referenced_campaign)
-    selected = next(job for job in updated.jobs if job.experiment_config == str(path))
-    assert selected.runtime.judging.strictness == 0.65
-    assert updated.plan_sha256 != plan.plan_sha256
+    assert all(job.issue_context_cutoff == task["issue_context_cutoff"] for job in updated.jobs)
+    data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
+    data["studies"][0]["conditions"][0]["strictness"] = 0.65
+    referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="Frozen campaign input"):
+        verify_plan_inputs(updated)
+    changed = build_campaign_plan(referenced_campaign)
+    assert next(job for job in changed.jobs if job.condition == "no-plan").runtime.judging.strictness == 0.65
+    assert changed.plan_sha256 != plan.plan_sha256
 
 
-@pytest.mark.parametrize("change", ["missing", "duplicate", "incomplete", "expanded"])
-def test_referenced_campaign_rejects_invalid_lists(referenced_campaign, change):
+@pytest.mark.parametrize("change", ["missing", "duplicate", "incomplete", "legacy"])
+def test_shared_ablation_rejects_invalid_inputs(referenced_campaign, change):
     data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
     study = data["studies"][0]
     if change == "missing":
-        study["experiments"][0] = "missing.yaml"
+        data["cohorts"]["development"]["bindings"]["set01-task01"] = "missing.yaml"
     elif change == "duplicate":
-        study["experiments"].append(study["experiments"][0])
+        cohort = data["cohorts"]["development"]
+        cohort["tasks_per_set"] = 2
+        cohort["bindings"]["set01-task02"] = cohort["bindings"]["set01-task01"]
     elif change == "incomplete":
-        study["experiments"].pop()
+        study["conditions"].pop()
     else:
-        study["conditions"] = [
-            yaml.safe_load(Path(reference).read_text(encoding="utf-8"))["condition"]
-            for reference in study["experiments"]
-        ]
+        study["experiments"] = ["obsolete-per-execution.yaml"]
     referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
     with pytest.raises((ValueError, FileNotFoundError)):
         build_campaign_plan(referenced_campaign)
 
 
-def test_explicit_repetitions_are_not_implicitly_expanded(referenced_campaign):
-    data = yaml.safe_load(referenced_campaign.read_text(encoding="utf-8"))
-    references = data["studies"][0]["experiments"]
-    for reference in list(references):
-        path = Path(reference)
-        experiment = yaml.safe_load(path.read_text(encoding="utf-8"))
-        experiment["repetition"] = 2
-        target = path.with_name("repeat-" + path.name)
-        target.write_text(yaml.safe_dump(experiment), encoding="utf-8")
-        references.append(str(target))
-    referenced_campaign.write_text(yaml.safe_dump(data), encoding="utf-8")
-    plan = build_campaign_plan(referenced_campaign)
-    assert len(plan.jobs) == 6
-    assert Counter(job.repetition for job in plan.jobs) == {1: 3, 2: 3}
+def test_shared_plan_expands_every_task_arm_and_repetition(ablation_plan, tmp_path):
+    path = temporary_manifest(
+        ablation_plan, tmp_path,
+        lambda data: data["studies"][0].update(repetitions=2),
+    )
+    plan = build_campaign_plan(path)
+    assert len(plan.jobs) == len(plan.pairs) == 60
+    assert len({job.slot for job in plan.jobs}) == 10
+    blocks = {}
+    for job in plan.jobs:
+        blocks.setdefault((job.slot, job.repetition), set()).add(job.planning_mode)
+    assert len(blocks) == 20
+    assert all(modes == {"none", "generic", "grounded"} for modes in blocks.values())
+    assert not list(tmp_path.rglob("*-plan.yaml"))
 
 
 @pytest.mark.parametrize("field,value", [
