@@ -247,6 +247,58 @@ provenance separately from LLM judgment and build/test gates.
 See [the M-1 specification](docs/requirements/metrics.md) for formulas, schemas,
 collector requirements and the evidence-only CLI usable as a CI regression gate.
 Production rule mappings still need pre-registration; test fixtures are synthetic.
+#### Required measurement and metrics-only replay
+
+For an explicitly exploratory batch without a qualified M-1 configuration,
+`--measurement-mode capture` pins the baseline and saves hashed before/final
+sources for later replay. Existing proxy metrics are still calculated; omitted
+M-1 remains explicitly `not-run`. Capture mode does not imply M-1 qualification
+or fail solely because M-1 is unavailable.
+
+Use `--measurement-mode required` with the issue experiment runner to require
+an explicit `--structural-analysis-config` before GitHub retrieval or inference.
+The runner pins the baseline commit, attempts before/after M-1 collection
+independently of build/test and model verdicts, and retains successful snapshot
+reports even when the other snapshot fails. Unknown baseline provenance or
+incomparable evidence makes the comparison unavailable, never zero defects.
+JSON retains hashed before/final source text in `measurement_snapshot`, including
+the final repair state rather than the initial model output. Reports grow
+accordingly and should be handled as source-bearing research artifacts.
+
+```powershell
+python -m src.experiments.issue_mcp_experiment --issue-url https://github.com/owner/repo/issues/123 --repo-path C:\study\subject --base-ref BASE_COMMIT --measurement-mode required --structural-analysis-config C:\study\structural.json --skip-semantic-similarity
+```
+
+Replace `BASE_COMMIT` and the paths with qualified study inputs. Required mode
+exits **2 after saving reports** if M-1 is unavailable, rather than reporting
+successful required collection. An M-1 regression by itself does not cause this
+exit code. Standard mode remains the default for direct runs; configured
+maintenance campaigns now request required mode. No analyzer, rule mapping or
+normalization scale is installed or invented automatically. A run that never
+produces a candidate cannot supply an after measurement.
+
+Replay collection on saved sources without GitHub retrieval, code generation,
+or changing the original experiment report:
+
+```powershell
+python -m src.experiments.metric_replay --report C:\study\report.json --structural-analysis-config C:\study\structural.json --repo-path C:\study\subject --output C:\study\remeasured.json
+```
+
+The configured analyzers can still execute builds or access a configured
+SonarQube server. Replay is not an environment-provisioning command.
+It checks source hashes, pinned baseline contents and measurement scope.
+For a legacy report without a final snapshot, supply `--snapshot` with an
+independently recovered `MeasurementSnapshot` JSON (schema in
+`src/models/structural_metrics.py`). Do not substitute stale initial apply output
+or a historical PR for the final candidate. Missing snapshots produce an
+explicit unavailable result and exit 2. Existing output files are never
+overwritten. A retrospective protocol must be labelled retrospective, not
+backdated as preregistered or held-out validation.
+
+The existing complexity scores are lightweight static heuristics and the
+readability score is a proxy; neither substitutes for qualified M-1 evidence.
+`--skip-semantic-similarity` avoids the unrelated CodeBERT model download.
+
 ### Language-neutral dependency metric prototype
 
 The dependency prototype compares frozen graphs of **functions/methods, files,
@@ -495,6 +547,188 @@ Record the instrument fingerprint and replay all retained eligible source pairs
 under the same registered profile before pooling corrected results.
 
 ##### Configurable preflight, response contracts and saved repair
+
+Existing command overrides remain authoritative. Configure baseline scope
+without pretending unchanged files are generated replacements:
+
+```yaml
+structured_responses:
+  allow_json_fence: true
+  max_corrections: 1
+verification:
+  project_type: dotnet
+  baseline_preflight: true
+  build_recovery_policy: disabled
+  selection_files:
+    - src/Library.Tests/ExistingContractTests.cs
+  build_timeout_seconds: 2400
+  test_timeout_seconds: 2400
+  coverage_failure_policy: fail
+  # Optional shared cache of dependency failures only:
+  preflight_cache_dir: out/preflight-cache
+  preflight_failure_ttl_seconds: 300
+  environment_revision: approved-feed-and-trust-profile-v1
+```
+
+`selection_files` seeds verification discovery for baseline, candidate and
+reference. Candidate source paths are added, never hidden by that seed list;
+it does not mean the entire solution was tested.
+Include the required production/test/generator scope, and use existing
+`language_overrides` for explicit commands or prerequisite stages. Supply an
+approved NuGet config through `extra_build_args` with
+`-p:RestoreConfigFile=ABSOLUTE_PATH`; never disable certificate validation.
+Baseline preflight always disables AI build recovery and runs before planning.
+Coverage defaults to the existing warning-only handling when every recorded
+test passes; `coverage_failure_policy: fail` preserves a strict coverage gate
+without changing thresholds, suppressing tests or hiding the passing test totals.
+TRX directories/files are canonicalized before aggregation: Windows short/long
+path aliases must not duplicate native test counters. Frozen reports with such
+duplicates remain unchanged; reconcile their counts against preserved native
+TRX evidence rather than treating doubled totals as additional tests.
+
+```powershell
+python -m src.experiments.verification_preflight --repo-path REPO --base-ref PINNED_SHA --runtime-config RUNTIME.yaml --output out\studies\NEW-preflight.json
+python -m src.experiments.verification_plan --repo-path REPO --base-ref PINNED_SHA --runtime-config RUNTIME.yaml --output out\studies\NEW-plan.json
+python -m src.experiments.repair_replay --report REPORT.json --source final_snapshot --max-attempts 0 --output out\studies\NEW-verification.json
+```
+
+For deterministic discovery without hand-written build/test commands:
+
+```yaml
+verification:
+  project_type: dotnet
+  discovery:
+    root: .  # Optional nested repository directory; cannot escape the checkout.
+    projects: [src/Library/Library.csproj]
+    # Optional explicit envelope; otherwise discover related suites.
+    test_projects: [tests/Contracts/Contracts.csproj]
+    framework: net10.0  # Optional, explicit; never inferred from the newest SDK.
+    configuration: Release
+```
+
+Project paths are relative to the discovery root; selection/source paths remain
+relative to the Git checkout. .NET discovery follows literal transitive
+`ProjectReference` edges, recognizes test SDK metadata, and uses nearby naming
+only when reference evidence is absent. All selected suites run with distinct
+TRX locations/prefixes under one shared test budget. Generator prerequisites
+retain their own target framework. Multiple native result files are preserved
+in `junit.paths`; the compatibility `path` is only the first artifact.
+Each gate records its discovery evidence, commands and working directory.
+Without source/project anchors, .NET baseline discovery selects the complete
+test-project inventory rather than an arbitrary first suite or the whole
+solution's unrelated benchmark/tooling projects. Pin an explicit envelope when
+that inventory is too broad. Ambiguous polyglot roots require a strategy/root
+or source selection; a directory named `tests` alone is not Python evidence.
+Explicit command overrides still replace discovery, including the complete
+test-command list. Root selection also supports nested Python/Maven projects.
+
+The plan CLI inspects an isolated pinned worktree and does not execute build or
+test commands. It exports portable `{repo_path}` placeholders and any generated
+traversal project; `resolved` is not a passing baseline or environment check.
+Conditional/imported MSBuild properties are not fully evaluated: pin explicit
+projects/commands when static metadata is insufficient. SDK/toolchain changes,
+arbitrary CI script execution, Gradle support and test/coverage relaxation are
+not automatic fallbacks.
+
+The preflight cache retains only dependency failures, expires by TTL, and keys
+the baseline, effective profile, external restore config, SDK and relevant
+environment. Change `environment_revision` or disable caching to recheck after
+trust/network changes. Cache hits are explicitly shared blocks, not independent
+verification runs. Successful baselines and source/test failures are not cached.
+
+Response normalization accepts at most one whole-response JSON fence; it never
+extracts JSON from prose/XML or invents required action arguments. Strict JSON
+is available with `allow_json_fence: false`. Grounding/semantic review remains
+separate from bounded schema corrections. Repair forwards remaining time to
+decision/review requests, RPC waits and verification's total budget.
+
+Experiment runs retain atomic workflow/repair checkpoints beside the requested
+JSON report, including provisional snapshots on a later failure. Only an
+explicitly selected, verified snapshot is accepted. The replay CLI defaults to
+hash-verified final sources and verification-only; enabling repair requires
+`--max-attempts N`, and produces a new treatment. The Python replay API retains
+its legacy `initial_apply` default for compatibility; select `final_snapshot`
+explicitly for new research.
+
+Atomic publication retries transient Windows access/sharing locks with bounded
+backoff. If a lock persists, execution fails explicitly, the previous checkpoint
+stays intact, and the complete fsynced payload is retained in the logged
+`.pending.json` file; it is not an accepted or successfully published checkpoint.
+
+Dependency-install note: this environment could not complete normal PyPI TLS
+downloads/resolution. The Lizard/Pathspec wheel URLs are pinned to mirror
+artifacts whose SHA-256 values were checked against official PyPI metadata;
+the narrow lock update used Poetry's locker APIs, and `poetry check --lock`
+validated the resulting manifest/lock pair.
+
+Use the [human-reference helper](src/experiments/human_reference.py) to compare a
+historical maintainer fix against a saved AI report:
+
+```powershell
+python -m src.experiments.human_reference --report reports\pilot2_akka_8349_20261026T204534Z.json --strip-source-whitespace --output out\studies\my-human-reference.json
+```
+
+For captured final AI sources, opt into corrected metrics instead:
+
+```powershell
+python -m src.experiments.human_reference --report REPORT.json --human-ref FIX_SHA --human-base FIX_PARENT_SHA --require-full-patch --readability-model-config out\tools\readability-bw\model-config.json --output out\studies\NEW-source-reference.json
+```
+
+This mode remeasures the baseline, AI candidate and replayed maintainer fix
+using identical per-file Lizard and authentic BW instruments. It requires
+hash-verified final AI sources, does not read archived proxy scores, and rejects
+legacy whitespace stripping. The result retains a hashed maintainer-source
+snapshot for independent replay. Build/test validation is still separate:
+neither a measured patch nor a merged PR is independent quality ground truth.
+BW transfer outside Java and its comment-masked ablation remain exploratory.
+`--require-full-patch` first checks the entire fix, including non-code inputs,
+against an isolated pinned baseline. Missing prerequisites remain ineligible;
+no fuzzy application, PR-head substitution, or baseline verification is passed
+off as fix verification. `preflight_reference` exposes the same model-free
+eligibility check before generation when no AI report exists yet.
+
+- Experiment SDK logs include machine-readable `Copilot usage` events with
+  request/attempt identifiers, reported model, tokens and SDK-reported cost when
+  supplied. Missing usage is unavailable, not zero; SDK cost is not labelled
+  currency. Request lifecycle logs retain timing and prompt/response character
+  counts without logging prompt content.
+
+- The helper uses a recorded linked PR head, or an explicit local
+  `--human-ref COMMIT` with an optional `--reference-url URL`. It never treats
+  `HEAD` or a baseline-only report as a discovered human fix.
+- By default, the human patch is the commit versus its sole parent. Supply
+  `--human-base COMMIT` explicitly for a merge or a multi-commit fix range.
+  Verify that the chosen range represents the intended issue fix.
+- It replays that exact patch, restricted to the AI report's target files,
+  onto the **same pinned experiment baseline** in a temporary directory.
+  This excludes unrelated intervening commits. Context conflicts, source/hash
+  mismatches and nonreproducible baseline metrics fail explicitly; no
+  checkout, conflict repair, network request or model generation is run.
+- In default legacy mode, both candidates use the original file order and synthetic file markers.
+  `--strip-source-whitespace` is an explicit compatibility option for older
+  reports whose Git reader used `.strip()`; omit it for preserved-source
+  reports. There is no automatic collector-version fallback.
+- JSON records source/collector hashes, AI versus human deltas, numerical
+  direction agreement, outside-scope human changes, and separate per-file
+  diagnostics without file markers or cross-file nesting state. Missing AI
+  snapshots stay unavailable; archived AI scores are not called remeasured.
+  Missing files remain distinct from observed empty files in the diagnostics.
+- A new output file is required. Repository worktrees and historical inputs
+  are unchanged. Git's process-local newline settings prevent host
+  `core.autocrlf` preferences from rewriting replayed source bytes.
+
+These are **heuristic reference comparisons, not quality ground truth**.
+The readability formula is not the trained Buse-Weimer model; lexical
+complexity counts can react to strings/comments, and synthetic markers affect
+the legacy readability calculation. The helper deliberately retains those
+artifacts for historical comparability. Per-file diagnostics are still
+heuristics, not validated replacement metrics.
+
+Independently verify the reference's authorship, issue resolution and scope,
+then verify functional equivalence and use blinded independent quality review
+before assigning ground-truth quality labels. Human verification is recorded
+as not run, separately from the AI gate. Repeated scopes of one fix are not
+independent human observations; no M-1 qualification follows from this helper.
 
 ### Configured study campaigns
 

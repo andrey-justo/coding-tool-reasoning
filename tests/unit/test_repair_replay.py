@@ -138,6 +138,23 @@ def test_saved_source_paths_cannot_escape_repository(path):
         )
 
 
+def test_explicit_final_replay_uses_hashed_snapshot_not_initial_apply(tmp_path):
+    report = json.loads(_report(tmp_path).read_bytes())
+    report["subject"]["base_ref"] = "a" * 40
+    before, after = "class A {}", "class A { int Value => 7; }"
+    report["measurement_snapshot"] = {
+        "base_commit": "a" * 40,
+        "before": {"A.cs": {"source": before, "sha256": source_hash(before)}},
+        "after": {"A.cs": {"source": after, "sha256": source_hash(after)}},
+        "baseline_status": {"A.cs": "git_source_string"},
+    }
+    assert load_frozen_candidate(report, source="final_snapshot") == {"A.cs": after}
+    assert load_frozen_candidate(report)["A.cs"] != after
+    report["measurement_snapshot"]["after"]["A.cs"]["source"] += " "
+    with pytest.raises(ValueError, match="hash"):
+        load_frozen_candidate(report, source="final_snapshot")
+
+
 @pytest.mark.parametrize("corruption", ["parent", "files", "fingerprint"])
 def test_resume_requires_provenance_complete_sources_and_exact_snapshot_hash(
     tmp_path, corruption
