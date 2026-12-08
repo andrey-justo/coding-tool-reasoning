@@ -1,67 +1,18 @@
-schema_version: 1
-campaign_id: planning-ablation-pilot-codex-v1
-mode: exploratory
+schema_version: 2
+campaign_id: planning-ablation-pilot-codex-v2
 config_root: ..\..
-subjects_registry: data\subjects\subject_data.csv
-planned_runs_registry: data\subjects\experiment_runs.csv
-available_models: available_models.yaml
-runtime_profile: swe_mcp_config.yaml
-repositories:
-  root: out\repositories
-  worktree_root: out\study-worktrees
-  git_timeout_seconds: 900
+subjects_registry:
+- experiments\configured\S001-130982.yaml
+- experiments\configured\S002-67858.yaml
+- experiments\configured\S003-3123.yaml
+- experiments\configured\S004-2211.yaml
+- experiments\configured\S005-8349.yaml
+- experiments\configured\S011-306.yaml
+- experiments\configured\S012-1493.yaml
+- experiments\configured\S009-38032.yaml
+- experiments\configured\S010-3086.yaml
+- experiments\configured\S006-5323.yaml
+execution_config: experiments\planning-ablation-pilot\execution.yaml
+output_dir: out\studies\planning-ablation-pilot-codex-v2
 model:
-  # Copilot supplies model responses; TRACE retains planning/tool/repair control.
   alias: copilot-gpt-5.3-codex
-  provider: CopilotSDK
-execution:
-  artifact_root: out\studies\planning-ablation-pilot-codex-v1
-  ledger: out\studies\planning-ablation-pilot-codex-v1\ledger.sqlite
-  order_seed: 20261129
-  max_parallel_trials: 1
-  max_attempts_per_trial: 1
-  trial_timeout_seconds: 7200
-  verification_timeout_seconds: 2400
-  require_complete_blocks: true
-  repair:
-    repair_mode: tree
-    repair_concurrency: 1
-    repair_agent_max_seconds: 600
-    max_build_repair_attempts: 3
-    max_generation_concurrency: 1
-  verification:
-    project_type: auto
-    language_overrides: {}
-cohorts:
-  development:
-    sets: 1
-    tasks_per_set: 10
-    bindings:
-      set01-task01: experiments\configured\S001-130982.yaml
-      set01-task02: experiments\configured\S002-67858.yaml
-      set01-task03: experiments\configured\S003-3123.yaml
-      set01-task04: experiments\configured\S004-2211.yaml
-      set01-task05: experiments\configured\S005-8349.yaml
-      set01-task06: experiments\configured\S011-306.yaml
-      set01-task07: experiments\configured\S012-1493.yaml
-      set01-task08: experiments\configured\S009-38032.yaml
-      set01-task09: experiments\configured\S010-3086.yaml
-      set01-task10: experiments\configured\S006-5323.yaml
-studies:
-  - id: planning-ablation
-    rq: RQ2
-    cohort: development
-    conditions:
-      - {id: no-plan, worker: mcp_supervised, planning_mode: none, strictness: 0.5}
-      - {id: generic-plan, worker: mcp_supervised, planning_mode: generic, strictness: 0.5}
-      - {id: grounded-plan, worker: mcp_supervised, planning_mode: grounded, strictness: 0.5}
-    comparisons:
-      - id: grounded-vs-no-plan
-        control: no-plan
-        treatment: grounded-plan
-      - id: grounded-vs-generic
-        control: generic-plan
-        treatment: grounded-plan
-      - id: generic-vs-no-plan
-        control: no-plan
-        treatment: generic-plan

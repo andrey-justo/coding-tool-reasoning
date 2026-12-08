@@ -732,44 +732,49 @@ independent human observations; no M-1 qualification follows from this helper.
 
 ### Configured study campaigns
 
-[The campaign manifest](experiments/campaign.yaml) defines effectiveness and
-legacy-effectiveness studies. Robustness is not configured in this campaign.
+[The campaign manifest](experiments/campaign.yaml) selects 20 task configurations,
+a model alias, a [shared execution configuration](experiments/execution.yaml)
+and an output folder. There is no `studies` field or mandatory RQ/comparison
+assignment: the runner collects evidence for later human consolidation and evaluation.
+Robustness is not configured in this campaign.
 RQ4a remains in the research; its supervisory intervention requires
 [design and implementation](docs/requirements/roadmap.md#rq4a-intervention-design)
 before it is enabled in this campaign. No additional configuration layer
 is introduced.
-[The existing execution CSV](data/subjects/experiment_runs.csv) now has an
-`experiment_config` column: both baseline/supervised rows for an issue reference
-the same YAML in [experiments/configured](experiments/configured). These 20 task
-files hold the issue/subject anchors and the prerequisites still awaiting
-qualification; shared models, budgets and comparisons stay in the campaign.
+`subjects_registry` directly lists YAMLs in [experiments/configured](experiments/configured).
+Each holds repository/issue identity, a `runtime_profile` reference and
+prerequisites still awaiting qualification. Neither the subject CSV nor the
+old planned-run CSV is an execution dependency. `planned_runs_registry` is
+removed; `output_dir` holds the ledger, progress and per-attempt logs/reports.
+The model provider is inferred from the application registry. Shared arms,
+ordering, complete-block policy, budgets and verification live in the execution file.
 References resolve relative to the manifest's `config_root` (the repository root
 in the supplied configuration), not the shell's working directory.
 
-Planning combines the campaign conditions with the 30 task slots per cohort
+Planning combines the shared conditions with the explicitly selected tasks
 directly in the SQLite ledger; there are no generated per-execution YAMLs or
-checked-in execution indexes. Unassigned slots remain blocked rather than
-inventing additional subjects. The ledger freezes resolved job identities,
+checked-in execution indexes, empty slots or automatic comparison records.
+The ledger path is derived as `output_dir/ledger.sqlite`. It freezes job identities,
 runtime settings, input hashes and blockers, then records attempts and outcomes.
 `study run` schedules eligible jobs from that ledger and preserves resume
 semantics. `study export` can produce read-only reports, including an
 `executions.csv` derived from the ledger; these are outputs, not configuration.
 
-| Study | Task blocks | Executions | Pair records |
-|---|---:|---:|---:|
-| Effectiveness | 30 | 60 | 30 |
-| Legacy effectiveness | 30 | 60 | 30 |
-| Total | | **120** | **60** |
+The main campaign produces **40 jobs** (20 tasks x two arms).
+The [Codex](experiments/planning-ablation-pilot/campaign.yaml) and
+[Sonnet](experiments/planning-ablation-pilot/campaign-sonnet.yaml) pilots
+share one [execution file](experiments/planning-ablation-pilot/execution.yaml),
+preserving **30 jobs per model** (ten tasks x three arms) with isolated outputs.
 
 Repeated issues from the same repository are not independent subjects.
 
 Prepare and inspect a frozen ledger **without executing experiments**:
 
 ```powershell
-python -m src.main study plan --config experiments\campaign.yaml --export out\studies\exploratory-v1\exports
-python -m src.main study status --ledger out\studies\exploratory-v1\ledger.sqlite
+python -m src.main study plan --config experiments\campaign.yaml --export out\studies\exploratory-v2\exports
+python -m src.main study status --ledger out\studies\exploratory-v2\ledger.sqlite
 ```
-under the campaign artifact root at task transitions and about every ten seconds.
+The runner writes progress under the output folder at task transitions and about every ten seconds.
 The final JSON stdout and `study status` include a `progress` object and
 `progress_path`. It reports processed/total, completed, failed, blocked, current
 task/stage, elapsed seconds, remaining tasks, and an estimated remaining duration.
@@ -798,10 +803,8 @@ It never retries, stops, or modifies experiment execution. Windows reads request
 delete sharing and close snapshots before parsing to minimize publisher contention.
 
 The supplied campaign is **exploratory and entirely blocked**, not ready to run.
-It imports 20 proposed main tasks and six legacy tasks; the remaining slots are
-unassigned. Local repositories, pinned commits and pre-registered
-M-1 configurations still need qualification. The subject
-registry also has 53 malformed rows, reported rather than silently repaired.
+Its 20 proposed tasks still need qualified local repositories, pinned commits
+and pre-registered M-1 configurations.
 The prompt-only baseline worker is not implemented; matched blocks remain
 blocked by default. Copilot seed/temperature controls are explicitly unsupported.
 
@@ -809,7 +812,7 @@ Only after qualifying inputs and creating a new frozen plan, execution is an
 explicit, bounded action:
 
 ```powershell
-python -m src.main study run --ledger out\studies\exploratory-v1\ledger.sqlite --max-trials 1
+python -m src.main study run --ledger out\studies\exploratory-v2\ledger.sqlite --max-trials 1
 ```
 
 The scheduler serializes trials sharing a Git repository, limits concurrency,
@@ -817,6 +820,8 @@ and preserves each attempt and report. Completed trials are never rerun,
 including trials with failed scientific gates; execution failures require
 `--retry-failed` and remain attempt-limited. Changing frozen inputs requires a
 new ledger **and artifact root**, not editing an existing campaign in place.
+Schema-version-2 campaigns use fresh output directories; version-1 manifests
+and frozen ledgers are not migrated in place.
 See [the controlled protocol](docs/experiments/controlled-experiment-protocol.md#configured-campaign-execution)
 for export, crash recovery and comparability rules.
 
