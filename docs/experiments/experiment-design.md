@@ -6,9 +6,9 @@
 
 | RQ | Method | Baseline | Primary Metric | Statistical Test | Min N | Pass Criterion |
 |---|---|---|---|---|---|---|
-| RQ2 | Within-subjects (paired supervised vs. prompt-only per issue) | Zero-shot, same LLM and run protocol | Structural improvement delta | Wilcoxon signed-rank (paired) | 3-5 sets Ã— 10 issues (paired supervised vs. baseline) = 30-50 pairs | median improvement â‰¥ 10 pp; target p < 0.05 |
-| RQ3 | Within-subjects (10 paraphrases per task set) | Zero-shot, same 10 paraphrases over the same repository/issue-anchored task | Verdict consistency ratio | McNemar (paraphrase-level) + descriptive consistency gap | 3-5 sets Ã— 10 anchored tasks = 30-50 observations | Consistency â‰¥ 0.80 and supervised > baseline |
-| RQ4 | Within-subjects (paired supervised vs. prompt-only) on legacy corpus | Prompt-only on same legacy hotspot issues | Structural improvement delta on legacy-only subset | Wilcoxon signed-rank (paired) | 3-5 legacy sets Ã— 10 issues (paired supervised vs. baseline) = 30-50 pairs | median improvement > 0 on legacy corpus; target p < 0.05 |
+| RQ2 | Within-subjects (paired supervised vs. prompt-only per issue) | Zero-shot, same LLM and run protocol | Structural improvement delta | Wilcoxon signed-rank (paired) | 3-5 sets × 10 issues (paired supervised vs. baseline) = 30-50 pairs | median improvement ≥ 10 pp; target p < 0.05 |
+| RQ3 | Within-subjects (10 paraphrases per task set) | Zero-shot, same 10 paraphrases over the same repository/issue-anchored task | Verdict consistency ratio | McNemar (paraphrase-level) + descriptive consistency gap | 3-5 sets × 10 anchored tasks = 30-50 observations | Consistency ≥ 0.80 and supervised > baseline |
+| RQ4 | Within-subjects (paired supervised vs. prompt-only) on legacy corpus | Prompt-only on same legacy hotspot issues | Structural improvement delta on legacy-only subset | Wilcoxon signed-rank (paired) | 3-5 legacy sets × 10 issues (paired supervised vs. baseline) = 30-50 pairs | median improvement > 0 on legacy corpus; target p < 0.05 |
 
 RQ1 remains in the project as an artifact qualification question (knowledge base design and traceability), but it is not part of the controlled experiment matrix.
 
@@ -46,9 +46,9 @@ Additional metrics for future implementation are tracked separately in `docs/req
 
 ---
 
-## RQ2 â€” Structural Improvement Effectiveness
+## RQ2 — Structural Improvement Effectiveness
 
-**Null hypothesis Hâ‚€Â²**: structural improvement under supervised generation is not greater than under zero-shot generation.
+**Null hypothesis H₀²**: structural improvement under supervised generation is not greater than under zero-shot generation.
 
 **Procedure**:
 1. Select 3-5 sets x 10 issues with fixed repository/issue anchoring.
@@ -62,17 +62,17 @@ Additional metrics for future implementation are tracked separately in `docs/req
 
 ---
 
-## RQ3 â€” Verdict Robustness Across Prompt Variations
+## RQ3 — Verdict Robustness Across Prompt Variations
 
-**Null hypothesis Hâ‚€Â³**: Verdict consistency ratio under supervised generation â‰¤ verdict consistency ratio under zero-shot generation.
+**Null hypothesis H₀³**: Verdict consistency ratio under supervised generation ≤ verdict consistency ratio under zero-shot generation.
 
 **Procedure**:
 1. Select **3-5 task sets**, each composed of 10 software engineering tasks anchored to a specific repository/issue pair.
 2. For each anchored task, produce **10 human-authored paraphrases** that preserve the same repository/issue context and requested change:
-   - Formal specification style ("The system shallâ€¦")
-   - Casual bug report ("This thing breaks whenâ€¦")
+   - Formal specification style ("The system shall…")
+   - Casual bug report ("This thing breaks when…")
    - Imperative command ("Refactor X to do Y")
-   - Passive description ("X is not working becauseâ€¦")
+   - Passive description ("X is not working because…")
    - Non-native speaker phrasing (simplified vocabulary, direct translation patterns)
 3. Run each paraphrase through the supervised agent and the zero-shot baseline while keeping repository, issue, code revision, and evaluation pipeline fixed.
 4. Compute verdict consistency ratio = (trials agreeing with majority verdict) / 10 per anchored task.
@@ -92,9 +92,9 @@ rejection or escalation thresholds.
 
 ---
 
-## RQ4 â€” Legacy-Corpus Effectiveness
+## RQ4 — Legacy-Corpus Effectiveness
 
-**Null hypothesis Hâ‚€â´**: On the legacy-only corpus, structural improvement under supervised generation is not greater than under prompt-only generation.
+**Null hypothesis H₀⁴**: On the legacy-only corpus, structural improvement under supervised generation is not greater than under prompt-only generation.
 
 **Procedure**:
 1. Curate **3-5 legacy sets**, each with 10 issues from repositories with structural debt indicators (age, low test coverage, and elevated code-smell/complexity burden).

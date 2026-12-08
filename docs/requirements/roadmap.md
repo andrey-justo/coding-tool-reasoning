@@ -24,7 +24,7 @@ Status legend used below:
 
 ## Milestones
 
-### M0 â€” Requirements baseline (now)
+### M0 — Requirements baseline (now)
 
 - **Status**: Partial.
 - **Outcome**: requirements and priorities stabilized.
@@ -32,7 +32,7 @@ Status legend used below:
   - Volere requirements spec finalized (FR/NFR shells, priorities). **Status**: Done.
   - This roadmap agreed with supervisor. **Status**: Not started.
 
-### M1 â€” Core supervisor workflow + knowledge base grounding (Must)
+### M1 — Core supervisor workflow + knowledge base grounding (Must)
 
 - **Status**: Done.
 - **Requirements**: FR-1, FR-2, FR-3
@@ -41,7 +41,7 @@ Status legend used below:
   - Two-stage workflow produces plans + judgments for a given change. **Status**: Done (MCP tools implemented).
   - Configurable focus and judging-prompt guidance. **Status**: Partial (configuration exists; strictness effectiveness is not established and its research evaluation is deferred).
 
-### M2 â€” Experiment harness foundations (Must)
+### M2 — Experiment harness foundations (Must)
 
 - **Status**: Partial.
 - **Requirements**: FR-4, FR-5, NFR-3, NFR-4
@@ -53,7 +53,7 @@ Status legend used below:
   - Prompt-ingestion safety rule is enforced and sources are logged. **Status**: Not started (no enforcement found).
   - Public-corpus protocol documented. **Status**: Partial (documented in risks/docs; not enforced by tooling).
 
-### M3 â€” Traceability & reproducibility backbone (Must)
+### M3 — Traceability & reproducibility backbone (Must)
 
 - **Status**: Partial.
 - **Requirements**: FR-9, NFR-1, NFR-8
@@ -64,7 +64,7 @@ Status legend used below:
     **Status**: Partial (execution metadata and report artifacts exist for experiment runs, but traceability is not yet unified across all workflows).
   - Determinism parameters recorded where supported. **Status**: Partial (`temperature`/`seed` are supported in LLM clients/tools and recorded in experiment outputs, but not enforced end-to-end across all execution paths).
 
-### M4 â€” Static analysis + primary DV (Must)
+### M4 — Static analysis + primary DV (Must)
 
 - **Status**: Partial.
 - **Requirements**: FR-14, FR-6, NFR-2
@@ -73,7 +73,7 @@ Status legend used below:
   - Local language-specific strategy adapters (e.g., Cppcheck/Clang-Tidy/Flawfinder/CodeQL for C/C++, Roslyn for C#, PMD/SpotBugs/Checkstyle for Java, etc.) with pinned ruleset support. **Status**: Not started (design defined in docs; runner/orchestration still missing).
   - Before/after violation counts and deltas stored per trial. **Status**: Partial (metric evaluator and structural-delta computation are implemented; end-to-end multi-strategy collection pipeline is not yet wired).
 
-### M5 â€” Testability gate (Must)
+### M5 — Testability gate (Must)
 
 - **Status**: Not started.
 - **Requirements**: FR-7
@@ -82,7 +82,7 @@ Status legend used below:
   - Build + unit-test execution status recorded per trial. **Status**: Not started.
   - Trials failing the gate are flagged and excluded from claims. **Status**: Not started.
 
-### M6 â€” Expanded metrics & enrichment (Should)
+### M6 — Expanded metrics & enrichment (Should)
 
 - **Status**: Partial.
 - **Requirements**: FR-15
@@ -93,7 +93,7 @@ Status legend used below:
     **Status**: Partial (complexity/readability/intent metrics exist in evaluator; coverage/duplication/conventions/security are not yet implemented end-to-end).
   - External enrichment support with provenance logging. **Status**: Partial (optional external static-analysis enrichment path exists, but local-first multi-tool provenance orchestration is still pending).
 
-### M7 â€” Robustness experiments + usability enhancements (Should/Could)
+### M7 — Robustness experiments + usability enhancements (Should/Could)
 
 - **Status**: Partial.
 - **Requirements**: FR-8, FR-11, NFR-6
@@ -102,7 +102,7 @@ Status legend used below:
   - Paraphrase dataset support and verdict consistency reporting. **Status**: Not started.
   - Contextual guidance integrated into outputs. **Status**: Partial (judge outputs include risks + recommended tests; broader contextual help is not implemented as a dedicated feature).
 
-### M8 â€” Integrations & advanced assistance (Should/Could)
+### M8 — Integrations & advanced assistance (Should/Could)
 
 - **Status**: Partial.
 - **Requirements**: FR-10, FR-13, FR-12, NFR-5, NFR-7
@@ -186,7 +186,7 @@ Status legend used below:
 
 Suggested tracking unit for implementation and experiments:
 
-- **Issue/Feature ID** â†’ multiple **Executions** â†’ each execution produces an
+- **Issue/Feature ID** → multiple **Executions** → each execution produces an
   auditable record (FR-9 / NFR-8), metrics, and artifacts.
 
 This creates a natural grouping for debugging and for comparing supervised vs.

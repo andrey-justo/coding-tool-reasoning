@@ -430,7 +430,7 @@ docker compose -f docker-compose.localai-volume.yml up -d --build
 docker compose -f docker-compose.localai-volume.yml down
 ```
 
-The app container runs `python src/main.py` by default. You can still run the code locally in a virtualenv â€” the docker setup is optional and intended for local integration testing with LocalAI.
+The app container runs `python src/main.py` by default. You can still run the code locally in a virtualenv — the docker setup is optional and intended for local integration testing with LocalAI.
 
 If you prefer to run LocalAI manually (no docker-compose), you can still follow the previous LocalAI `docker run` example above and point the app to the endpoint using `LOCALAI_ENDPOINT=http://localhost:8080` or by updating `available_models.yaml`.
 
@@ -456,17 +456,17 @@ From the project root, after installing dependencies via the setup script or Poe
 python -m src.main mcp-server
 ```
 
-This starts a FastMCP server on stdio that can be registered with any MCPâ€‘aware
+This starts a FastMCP server on stdio that can be registered with any MCP‑aware
 client (e.g., via `mcp dev` / `mcp install`).
 
 ### Available tools
 
 - `plan_swe_code_change(problem_description, target_language=None, nfr_focus=None)`
-	- Stage 1 â€“ planning. Returns a structured `CodeGenPlan` and **must be
-		called first** to create a highâ€‘level plan for the code change, guided
+	- Stage 1 – planning. Returns a structured `CodeGenPlan` and **must be
+		called first** to create a high‑level plan for the code change, guided
 		by the SWE knowledge base.
 - `build_swe_code_context(plan, include_templates=True, security_extra_context=None, prompt_output_folder=None, write_executed_prompts=False)`
-	- Stage 2a â€“ context building. Takes a `CodeGenPlan` and returns a
+	- Stage 2a – context building. Takes a `CodeGenPlan` and returns a
 		`SweContext` containing:
 		- A text summary (`swe_summary`) built from the SWE knowledge bases
 		- Optional concern assets loaded from:
@@ -476,9 +476,9 @@ client (e.g., via `mcp dev` / `mcp install`).
 		- Optional `executed_prompts.md` with timestamp-ordered rendered prompts when `write_executed_prompts=True`
 			(useful for auditing/debugging generated prompt bundles)
 - `judge_swe_code_change(swe_context, original_code, modified_code)`
-	- Stage 2b â€“ explainable code changes. Uses the SWE knowledge base plus the
+	- Stage 2b – explainable code changes. Uses the SWE knowledge base plus the
 		Stage 1 plan/context to return a structured `SweCodeChangeExplanation`
-		(overall verdict, rationale, perâ€‘NFR impacts, risks, and recommended
+		(overall verdict, rationale, per‑NFR impacts, risks, and recommended
 		tests) comparing original vs. modified code.
 
 The intended agentic flow is:
@@ -499,12 +499,12 @@ and sequence view) are documented in:
 The project uses [ruff](https://docs.astral.sh/ruff/) (replaces `flake8` + `black`) and a custom import consistency script.
 Run from the repo root after activating your virtual environment.
 
-**ruff** â€“ lint (style, errors, import order):
+**ruff** – lint (style, errors, import order):
 ```shell
 ruff check src tests
 ```
 
-**ruff** â€“ format check (equivalent to `black --check`):
+**ruff** – format check (equivalent to `black --check`):
 ```shell
 ruff format --check src tests
 ```
