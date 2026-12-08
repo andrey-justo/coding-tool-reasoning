@@ -366,16 +366,15 @@ than selecting tasks based on generated-patch success.
 ## Thirty-run planning-ablation development pilot
 
 The [Codex pilot campaign](../../experiments/planning-ablation-pilot/campaign.yaml)
-groups studies and explicitly lists **30 independent source experiment YAMLs**
-under `studies[].experiments`. The [planning-ablation study directory](../../experiments/planning-ablation-pilot/studies/planning-ablation)
-contains ten proposed task blocks, each with no-plan, generic-plan, and
-grounded-plan configurations. The campaign list is authoritative: the planner
-loads exactly the referenced files, not a Cartesian expansion or CSV-generated
-set of executions. Missing files, duplicate references/conditions, mixed
-expansion definitions, and incomplete comparison blocks are rejected.
+selects ten shared task YAMLs once under `cohorts.development.bindings`.
+Its study declares the no-plan, generic-plan and grounded-plan arms once under
+`conditions`, with three pairwise comparisons. The planner applies all three
+arms to every selected task directly in the ledger: **30 planned executions
+and 30 comparison records**, without task-by-arm configuration files.
+See the [shared ablation template](#shared-ablation-plan-template).
 
 The [Sonnet companion campaign](../../experiments/planning-ablation-pilot/campaign-sonnet.yaml)
-references the same 30 authored experiments with the same comparison arms and
+selects the same ten tasks with the same three comparison arms and
 resource limits. Each campaign fixes one model: `copilot-gpt-5.3-codex`
 (`gpt-5.3-codex`) or `copilot-claude-sonnet-5.5` (`claude-sonnet-5.5`),
 both through `CopilotSDK`. Both IDs were returned by authenticated model
@@ -392,13 +391,12 @@ the model-specific plans are not an automatic pooled analysis or a powered
 model-comparison study. The SDK supplies text responses while TRACE retains
 tool, planning, verification, and repair orchestration.
 
-Each experiment YAML is editable input, containing its task slot, `task_config`,
-repetition, variant, and condition parameters (`worker`, `planning_mode`, and
-strictness). Study references resolve relative to the campaign file;
-`task_config` resolves relative to its experiment file. Repository/analyzer
-paths inside existing shared task files retain campaign-`config_root` resolution.
+Each shared task YAML contains only issue-specific inputs. Cohort binding paths
+resolve from the campaign's `config_root`, as do repository/analyzer paths
+inside task files. Repetition, variant and condition parameters (`worker`,
+`planning_mode` and strictness) are defined once in the study.
 Common model and execution limits remain campaign defaults, with the existing
-planning-time CLI model override. Authored YAMLs contain no computed runtime
+planning-time CLI model override. Source YAMLs contain no computed runtime
 hash, status, or blocker list: the planner derives those from the inputs.
 
 Both campaigns configure repository preparation:
@@ -513,25 +511,14 @@ ledger separately when appropriate; planning does not launch trials:
 
 The selected model is part of frozen-plan identity.
 `study run` does not allow changing it mid-ledger; a changed model requires a
-new plan/ledger and recorded permissions. Edit an individual source YAML to
-change its condition parameters, and edit the campaign list to select experiments.
-All referenced source/task files are hashed; changed inputs invalidate an
+new plan/ledger and recorded permissions. Edit study conditions to change the
+ablation, and cohort bindings to select tasks.
+The campaign and all referenced task files are hashed; changed inputs invalidate an
 existing ledger rather than silently alter an assigned trial.
 
-After qualification, a single referenced experiment can be selected directly:
-
-```powershell
-.\.venv\Scripts\python.exe -m src.main study run `
-  --ledger out\studies\planning-ablation-pilot-codex-v1\ledger.sqlite `
-  --execution-config experiments\planning-ablation-pilot\studies\planning-ablation\set01-task01-S001-issue130982-no-plan.yaml
-```
-
-This is future execution guidance, not authorization or a claim that the
-current blocked definitions can run. Optional `study materialize` exports
-derived execution snapshots/indexes to a separate output directory for inspection;
-it cannot overwrite authored experiment YAMLs. Snapshots are not the source
-of the design. Existing inline/expanded campaigns and legacy snapshot selection
-remain supported.
+These are planning commands, not authorization or a claim that the current
+blocked definitions can run. Inspect derived execution rows with `study export`;
+there is no materialization command or execution-file selector.
 
 After qualification, the intended development stages are three complete task
 blocks (nine runs), instrumentation review, then seven further blocks (21 runs).
