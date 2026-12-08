@@ -91,7 +91,7 @@ close the prototype-level evidence needed to start the main study.
 ## Phase 3 â€” Design Cycle: Data Collection (Months 9â€“14)
 
 **DSR cycle**: Cycle 2 â€“ Design (continued)  
-**Goal**: Collect the full empirical dataset for RQ1â€“RQ4a.
+**Goal**: Collect the full empirical dataset for RQ1-RQ4.
 
 ### Tasks
 - [ ] Execute the **practical v1 run budget** from [`docs/experiments/experiment-design.md`](experiments/experiment-design.md): 3 sets minimum (up to 5), each set with 10 paired supervised vs. baseline runs.
@@ -100,13 +100,15 @@ close the prototype-level evidence needed to start the main study.
 - [ ] Construct prompt-variation corpus for RQ3: 3â€“5 task sets Ã— 10 anchored tasks Ã— 10 paraphrases per task.
 - [ ] Run full RQ3 experiment (paraphrase robustness over anchored tasks): 30â€“50 supervised + 30â€“50 baseline task-level observations.
 - [ ] Run RQ4 legacy paired experiment: 3â€“5 legacy sets Ã— 10 paired runs = 30â€“50 pairs.
-- [ ] Run RQ4a configuration experiment on the same sets: compare `strictness=0.2` vs `strictness=0.8` with 3â€“5 sets Ã— 10 paired runs = 30â€“50 pairs.
 - [ ] Store all raw results in versioned JSON files under `data/experiments/`.
 - [ ] Capture and store metric provenance for static analysis and any enriched metrics (ruleset/version, scope, timestamps).
 
 ### Deliverables
-- Raw experiment data (versioned, anonymized) for RQ1, RQ2, RQ3, RQ4, and RQ4a using the 3â€“5 set protocol
+- Raw experiment data (versioned, anonymized) for RQ1-RQ4 using the 3-5 set protocol
 - Data quality report (missing values, outliers, LLM failures)
+
+Strictness research is deferred to [roadmap review](requirements/roadmap.md#strictness-research-review-deferred)
+and has no data-collection commitment in this phase.
 
 ---
 

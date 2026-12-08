@@ -82,36 +82,13 @@ Additional metrics for future implementation are tracked separately in `docs/req
 
 ---
 
-## RQ4a â€” Configuration Effectiveness
+## Deferred configuration research
 
-**Null hypothesis Hâ‚€â´áµƒ**: Verdict distribution and structural-improvement delta are independent of the `strictness` configuration value.
-
-**Conditions / levels**:
-- `strictness=low`: permissive supervisor; emits guidance with minimal rejection/escalation.
-- `strictness=medium`: default supervisor setting and **reference baseline** for the configuration study.
-- `strictness=high`: conservative supervisor; applies the strongest rejection/escalation thresholds before allowing a generation to proceed.
-
-**Outcome measures**:
-1. **Primary**: verdict distribution across `{accept, revise, reject}` per run.
-2. **Secondary**: structural-improvement delta relative to the issue's pre-change baseline, using the same strategy bundle and the pre-registered M-1 delta definition.
-3. **Secondary**: acceptance rate (`accept` / total runs) and escalation rate (`reject` / total runs).
-4. **Secondary**: cognitive complexity, requirements coverage, readability, duplication, and smell deltas.
-
-**Procedure**:
-1. Select **3-5 issue sets**, one intent per set, using the same issue-selection criteria declared for the main supervised study.
-2. For each set, execute the supervised pipeline under all three `strictness` levels: `low`, `medium`, and `high`.
-3. Run **10 repeated trials per set per level** using the same seed schedule and LLM configuration, varying only `strictness`.
-4. Record the final supervisor verdict (`accept`, `revise`, `reject`) and the resulting structural-improvement delta for each run.
-5. Treat `strictness=medium` as the pre-declared baseline for pairwise follow-up comparisons (`low` vs `medium`, `high` vs `medium`).
-
-**Sample size**: **3-5 sets Ã— 10 repeated runs Ã— 3 levels = 90-150 total runs**; for pairwise repeated-measures comparisons against the `medium` baseline, this yields **30-50 paired observations** per comparison.
-
-**Planned statistical tests**:
-- For the 3-level verdict distribution: **chi-square test of independence** on the aggregated contingency table of verdict Ã— `strictness`; if any expected cell count is < 5, use **Fisher's exact test** instead.
-- For repeated-measures comparison of structural-improvement delta across the three levels: **Friedman test** by set/run block.
-- If the Friedman test is significant, run post-hoc **Wilcoxon signed-rank** tests for `low` vs `medium` and `high` vs `medium`, with Holm correction.
-
-**Pass criterion**: reject Hâ‚€â´áµƒ only if verdict distribution differs significantly by `strictness` and at least one non-default level shows a practically meaningful change versus `medium` (â‰¥ 10 percentage-point change in acceptance rate or a positive median structural-improvement delta).
+Strictness is not part of the active research design. The previously proposed
+RQ4a configuration study, levels, run budget and statistical tests are withdrawn
+pending [roadmap review](../requirements/roadmap.md#strictness-research-review-deferred).
+The existing runtime setting changes judging-prompt guidance, not enforced
+rejection or escalation thresholds.
 
 ---
 

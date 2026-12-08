@@ -39,7 +39,7 @@ Status legend used below:
 - **Outcome**: the supervisor workflow is usable end-to-end for one repo.
 - **Deliverables**:
   - Two-stage workflow produces plans + judgments for a given change. **Status**: Done (MCP tools implemented).
-  - Configurable focus/strictness demonstrated on controlled examples. **Status**: Done (config-driven strictness/default focus present).
+  - Configurable focus and judging-prompt guidance. **Status**: Partial (configuration exists; strictness effectiveness is not established and its research evaluation is deferred).
 
 ### M2 â€” Experiment harness foundations (Must)
 
@@ -115,6 +115,21 @@ Status legend used below:
 ---
 
 ## Tracking
+
+### Strictness research review (deferred)
+
+- **Status**: Deferred; not part of the active research or supplied campaign.
+- Review whether varying judging strictness has a justified research question
+  before adopting a configuration study or the provisional RQ4a label.
+- Current `judging.strictness` only supplies numeric and lenient/balanced/strict
+  guidance to the final AI judge. It does not enforce acceptance thresholds,
+  analyzer rules, test requirements, or repair budgets. Runtime support remains
+  available at the unchanged default; it is not evidence of effectiveness.
+- Before any future study, define the intervention, outcomes, independent
+  reference judgments, task dependence, sampling and analysis plan, and budget.
+  Distinguish repeated judging of frozen patches from full generation runs.
+- No strictness executions or comparisons are included in the active campaign.
+  Research inclusion requires review and an explicitly approved protocol.
 
 ### Repair search backlog
 
