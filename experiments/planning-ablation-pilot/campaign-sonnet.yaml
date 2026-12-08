@@ -1,0 +1,18 @@
+schema_version: 2
+campaign_id: planning-ablation-pilot-sonnet-v2
+config_root: ..\..
+subjects_registry:
+- experiments\configured\S001-130982.yaml
+- experiments\configured\S002-67858.yaml
+- experiments\configured\S003-3123.yaml
+- experiments\configured\S004-2211.yaml
+- experiments\configured\S005-8349.yaml
+- experiments\configured\S011-306.yaml
+- experiments\configured\S012-1493.yaml
+- experiments\configured\S009-38032.yaml
+- experiments\configured\S010-3086.yaml
+- experiments\configured\S006-5323.yaml
+execution_config: experiments\planning-ablation-pilot\execution.yaml
+output_dir: out\studies\planning-ablation-pilot-sonnet-v2
+model:
+  alias: copilot-claude-sonnet-5.5

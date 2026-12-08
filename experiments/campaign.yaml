@@ -1,56 +1,28 @@
-schema_version: 1
-campaign_id: exploratory-v1
-mode: exploratory
+schema_version: 2
+campaign_id: exploratory-v2
 config_root: ..
-subjects_registry: data\subjects\subject_data.csv
-planned_runs_registry: data\subjects\experiment_runs.csv
-available_models: available_models.yaml
-runtime_profile: swe_mcp_config.yaml
+subjects_registry:
+- experiments\configured\S001-131001.yaml
+- experiments\configured\S002-67886.yaml
+- experiments\configured\S003-3128.yaml
+- experiments\configured\S004-2235.yaml
+- experiments\configured\S005-8384.yaml
+- experiments\configured\S011-6231.yaml
+- experiments\configured\S012-1465.yaml
+- experiments\configured\S009-38669.yaml
+- experiments\configured\S010-3095.yaml
+- experiments\configured\S006-5349.yaml
+- experiments\configured\S001-130982.yaml
+- experiments\configured\S002-67858.yaml
+- experiments\configured\S003-3123.yaml
+- experiments\configured\S004-2211.yaml
+- experiments\configured\S005-8349.yaml
+- experiments\configured\S011-306.yaml
+- experiments\configured\S012-1493.yaml
+- experiments\configured\S009-38032.yaml
+- experiments\configured\S010-3086.yaml
+- experiments\configured\S006-5323.yaml
+execution_config: experiments\execution.yaml
+output_dir: out\studies\exploratory-v2
 model:
   alias: copilot-gpt-5.3-codex
-  provider: CopilotSDK
-execution:
-  artifact_root: out\studies\exploratory-v1
-  ledger: out\studies\exploratory-v1\ledger.sqlite
-  order_seed: 20261110
-  max_parallel_trials: 1
-  max_attempts_per_trial: 2
-  trial_timeout_seconds: 7200
-  verification_timeout_seconds: 2400
-  require_complete_blocks: true
-  repair:
-    repair_mode: tree
-    repair_concurrency: 3
-    repair_agent_max_seconds: 1800
-    max_build_repair_attempts: 25
-    max_generation_concurrency: 3
-  verification:
-    project_type: auto
-    language_overrides: {}
-cohorts:
-  main:
-    sets: 3
-    tasks_per_set: 10
-    import_planned_rq: RQ2
-  legacy:
-    sets: 3
-    tasks_per_set: 10
-    legacy_only: true
-    import_planned_rq: RQ2
-studies:
-  - id: effectiveness
-    rq: RQ2
-    cohort: main
-    conditions:
-      - {id: baseline, worker: baseline_prompt_only}
-      - {id: supervised, worker: mcp_supervised}
-    comparisons:
-      - {id: supervised-vs-baseline, control: baseline, treatment: supervised}
-  - id: legacy-effectiveness
-    rq: RQ4
-    cohort: legacy
-    conditions:
-      - {id: baseline, worker: baseline_prompt_only}
-      - {id: supervised, worker: mcp_supervised}
-    comparisons:
-      - {id: supervised-vs-baseline, control: baseline, treatment: supervised}

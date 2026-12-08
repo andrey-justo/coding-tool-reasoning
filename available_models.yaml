@@ -5,6 +5,11 @@
   sdk_model: gpt-5.3-codex
   timeout: 600
 
+- model_name: copilot-claude-sonnet-5.5
+  provider: CopilotSDK
+  sdk_model: claude-sonnet-5.5
+  timeout: 600
+
 - model_name: gpt-5.3-codex
   provider: AzureResponses
   endpoint: https://test-graph-rag.openai.azure.com/openai/responses?api-version=2025-04-01-preview

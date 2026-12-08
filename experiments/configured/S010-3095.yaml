@@ -1,4 +1,6 @@
 subject_id: S010
+repository_url: https://github.com/App-vNext/Polly
+runtime_profile: swe_mcp_config.yaml
 issue_url: https://github.com/App-vNext/Polly/issues/3095
 base_commit: null
 repo_path: null

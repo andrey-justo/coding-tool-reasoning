@@ -6,29 +6,39 @@ It is designed to be executable with the current artifact structure in `out/expe
 
 ## Configured campaign execution
 
-The shared [campaign](../../experiments/campaign.yaml) defines cohorts, study
-conditions, comparisons, model/provider, scheduling limits and
-verification/repair settings. The `experiment_config` column in the
-[planned-run CSV](../../data/subjects/experiment_runs.csv) references one
-[issue configuration](../../experiments/configured) shared by both paired rows.
-Paths in task bindings and the CSV resolve from the campaign's `config_root`;
-normalized analyzer report paths resolve from their structural configuration.
-The original CSV rows and proposal run IDs are retained.
+The [campaign](../../experiments/campaign.yaml) selects task YAMLs, a model
+alias, a shared execution configuration and an output folder. Schema version 2
+has no `studies`, cohorts, research-question assignments or comparison declarations.
+Humans consolidate and interpret the collected observations using the research
+protocol below; execution does not assign controls or establish scientific eligibility.
 
-The planner combines campaign conditions with the 30 task slots per cohort
-directly in the SQLite ledger.
-There is no generated per-execution YAML layer or checked-in execution index.
-The 20 shared task definitions provide issue-specific inputs; ten unassigned
-slots remain blocked. The ledger freezes resolved runtime settings, input
-hashes, job/block identities and blockers, then records attempts and results.
-`study run` schedules eligible jobs and resumes without rerunning completed
-jobs. Changed frozen inputs require a new plan rather than an execution-file
-override. `study export` writes read-only reports such as `executions.csv`;
-those reports are derived from ledger state and are never configuration inputs.
-The existing baseline/supervised proposal CSV is not replaced or repurposed.
+`subjects_registry` is an explicit ordered list of
+[task configurations](../../experiments/configured), not the subject CSV.
+Each task supplies its repository URL, issue/subject anchor, prerequisite inputs
+and a `runtime_profile` reference. The shared [execution configuration](../../experiments/execution.yaml)
+supplies arms, repetitions, ordering, complete-block policy, budgets,
+verification overrides and optional repository preparation.
+All configuration paths resolve from the manifest's `config_root`, including
+references inside task and execution files. Analyzer report paths instead resolve
+from their structural configuration. Runtime knowledge/template paths retain
+their application-root resolution.
 
-The supplied configuration expands to 120 executions and 60 comparison records:
-60/30 for effectiveness and 60/30 for legacy effectiveness.
+The existing subject and planned-run CSVs remain historical research data,
+untouched and no longer read, audited, hashed or required by campaign execution.
+`planned_runs_registry` is removed, not reused with a different meaning:
+`output_dir` holds the derived ledger, progress, attempt logs and reports.
+The ledger path is always `output_dir/ledger.sqlite` unless explicitly overridden
+through the existing CLI. The provider is resolved from the application's model
+registry; neither provider nor model-registry path is duplicated in the manifest.
+
+The main campaign selects 20 tasks and two arms, producing **40 jobs**.
+There are no invented empty slots, automatic legacy-study duplicates or pair rows.
+The pilot campaigns retain ten tasks and three arms, producing **30 jobs per model**.
+Each selected task receives every arm for each repetition and variant, directly
+in the SQLite ledger, without generated execution YAMLs or indexes.
+The ledger freezes inputs, resolved runtime settings, identities and blockers,
+then records every attempt and result. Exports are outputs, never configuration.
+
 RQ4a remains a research question, but its supervisory intervention is not
 yet operationalized or enabled in this campaign. It will reuse existing
 conditions and runtime settings, not add a configuration layer. The
@@ -41,12 +51,6 @@ campaign; non-original prompt variants remain unsupported and blocked rather
 than silently repeating the original prompt. Multiple issues
 from one repository must also be treated as clustered observations.
 
-The 20 imported main tasks and six legacy tasks are proposals, not verified
-experimental eligibility or final open/positive/negative-control assignments.
-Ten main and 24 legacy slots remain unassigned. The planner audits all 72 subject
-rows, flags the 53 malformed rows and does not rewrite or repair them. Unassigned
-and blocked trials remain visible in the plan, exports and denominators.
-
 Task YAMLs explicitly leave the baseline commit, local repository, structural
 analyzer configuration and historical evidence cutoff unset.
 Qualify these inputs before execution. Task bindings have no AI-use approval
@@ -56,23 +60,58 @@ that reference must not be interpreted as similarity to a human solution.
 
 Planning does not call models, fetch issues, clone repositories or run analyzers.
 It checks available local commits and freezes input hashes, runtime/knowledge
-directory membership and trial runtime snapshots. Within-block execution order
-is deterministically randomized using the declared order seed; this is **not**
-a model-generation seed. The worker currently uses the application-root
-`available_models.yaml`, so alternate model registry paths are rejected.
+directory membership and trial runtime snapshots. Within-task arm order
+is deterministically randomized using the shared execution configuration's
+`order_seed`; this is **not** a model-generation seed.
+Task runtime settings are preserved unless the shared configuration explicitly
+supplies repair or verification overrides. A missing runtime reference is an
+error, not a fallback to an unrelated profile.
 Credentials belong in environment variables, not campaign files or snapshots.
 
+### Shared ablation plan template
+
+Use the [pilot campaign](../../experiments/planning-ablation-pilot/campaign.yaml)
+as a complete template. The Codex and
+[Sonnet campaign](../../experiments/planning-ablation-pilot/campaign-sonnet.yaml)
+share one [execution file](../../experiments/planning-ablation-pilot/execution.yaml).
+A minimal campaign with one selected task is:
+
+```yaml
+schema_version: 2
+campaign_id: planning-example-v2
+config_root: ..\..
+subjects_registry:
+  - experiments\configured\S001-130982.yaml
+execution_config: experiments\planning-ablation-pilot\execution.yaml
+output_dir: out\studies\planning-example-v2
+model:
+  alias: copilot-claude-sonnet-5.5
+```
+
+Save this example beside the pilot manifests so `config_root` resolves correctly.
+To change the sample, edit task references; to change arms, limits or
+`require_complete_blocks`, edit the shared execution file.
+Both supplied model campaigns use distinct IDs and output directories.
+Planning modes remain unimplemented/unqualified and all pilot jobs remain
+blocked; generating the plan does not execute or qualify these interventions.
+
+### Planning and execution commands
+
 ```powershell
-python -m src.main study plan --config experiments\campaign.yaml --export out\studies\exploratory-v1\exports
-python -m src.main study status --ledger out\studies\exploratory-v1\ledger.sqlite
-python -m src.main study export --ledger out\studies\exploratory-v1\ledger.sqlite --output out\studies\exploratory-v1\exports
+python -m src.main study plan --config experiments\campaign.yaml --export out\studies\exploratory-v2\exports
+python -m src.main study status --ledger out\studies\exploratory-v2\ledger.sqlite
+python -m src.main study export --ledger out\studies\exploratory-v2\ledger.sqlite --output out\studies\exploratory-v2\exports
 ```
 
 `plan` initializes a SQLite ledger and refuses reuse by a different plan.
-Exports contain the frozen plan, summary, all executions (including blockers),
-explicit comparison rows and all attempt records. Each export file is replaced
+Exports contain the frozen plan, operational summary, all executions (including blockers),
+and all attempt records with results, metrics and provenance. Task/arm/repetition
+identities support later human consolidation; no `pairs.csv` or automatic
+study-level eligibility summary is generated. Each export file is replaced
 atomically from one ledger snapshot. Changed inputs invalidate execution;
 requalification requires a new ledger and artifact root, preserving old evidence.
+Version-1 manifests and frozen ledgers are not migrated in place: the supplied
+version-2 campaigns use fresh output directories to preserve earlier evidence.
 
 Execution must be requested separately with `study run --ledger ... --max-trials N`.
 Only the supervised issue worker is implemented: the existing reproducibility
@@ -89,18 +128,18 @@ failures/interruption can be retried explicitly with `--retry-failed`, subject t
 the registered attempt limit. A `run` returns nonzero for failed/interrupted
 executions or when every planned trial is blocked.
 
-Execution completion, complete pairs and gate/M-1-eligible pairs are distinct.
-Eligibility requires both build/test gates, available M-1, matching protocol,
+Execution completion is distinct from research eligibility.
+Human consolidation must check build/test gates, available M-1, matching protocol,
 baseline score, analyzed source/scope/instrument provenance and issue-discussion
 snapshot. Unmatched or failed observations are retained, not silently removed.
-These counts do not implement inferential statistics or establish confirmatory
-eligibility by themselves.
+Operational counts do not implement inferential statistics or establish
+confirmatory eligibility.
 
 After an abrupt scheduler failure, inspect the recorded PIDs and artifacts and
 stop any remaining owned workers before acknowledging recovery:
 
 ```powershell
-python -m src.main study recover --ledger out\studies\exploratory-v1\ledger.sqlite --acknowledge-workers-stopped
+python -m src.main study recover --ledger out\studies\exploratory-v2\ledger.sqlite --acknowledge-workers-stopped
 ```
 
 Recovery marks outstanding executions interrupted; it does not kill processes,

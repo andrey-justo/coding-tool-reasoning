@@ -34,8 +34,11 @@ from src.experiments.campaign_plan import (
     build_campaign_plan,
     verify_plan_inputs,
 )
+from src.experiments.execution_progress import ProgressTask, estimate_execution_progress
+from src.experiments.repository_prepare import prepare_repository, validate_worktree
 from src.models.structural_metrics import StructuralComparison
 from src.models.study_campaign import StudyModel
+from src.service.evidence_io import replace_atomic
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +145,6 @@ def initialize_ledger(plan: CampaignPlan, ledger: Path | None = None) -> Path:
                 artifact_dir TEXT NOT NULL, return_code INTEGER, error TEXT, result TEXT,
                 PRIMARY KEY(job_id, number)
             );
-            CREATE TABLE IF NOT EXISTS pairs (id TEXT PRIMARY KEY, spec TEXT NOT NULL);
         """)
         existing = connection.execute(
             "SELECT value FROM metadata WHERE key='plan'"
@@ -168,10 +170,6 @@ def initialize_ledger(plan: CampaignPlan, ledger: Path | None = None) -> Path:
                 )
                 for position, job in enumerate(plan.jobs)
             ],
-        )
-        connection.executemany(
-            "INSERT INTO pairs VALUES (?,?)",
-            [(pair.id, pair.model_dump_json()) for pair in plan.pairs],
         )
     return path
 
@@ -304,9 +302,18 @@ def execute_trial(
     execution_id: str,
     stop: threading.Event,
 ) -> WorkerResult:
-    if job.worker != "mcp_supervised" or job.blockers:
+    if job.worker != "mcp_supervised" or job.planning_mode is not None or job.blockers:
         raise ValueError("Cannot execute an unsupported or blocked condition.")
     verify_plan_inputs(plan)
+    if plan.campaign.repositories:
+        if not job.repo_path or not job.base_commit or not job.repository_branch:
+            raise ValueError("The prepared experiment worktree identity is incomplete.")
+        validate_worktree(
+            Path(job.repo_path),
+            job.base_commit,
+            job.repository_branch,
+            plan.campaign.repositories.git_timeout_seconds,
+        )
     artifact_dir.mkdir(parents=True, exist_ok=False)
     runtime_path = artifact_dir / "swe_mcp_config.yaml"
     runtime_path.write_text(
@@ -347,6 +354,8 @@ def execute_trial(
         str(runtime_path),
         "--structural-analysis-config",
         str(structural_copy),
+        "--measurement-mode",
+        "required",
         "--execution-id",
         execution_id,
         "--verification-timeout-seconds",
@@ -468,6 +477,27 @@ def run_campaign(
         repositories = set()
         started = 0
 
+        def publish_progress() -> None:
+            progress = _campaign_progress(connection, plan)
+            progress_path = Path(plan.artifact_root) / "progress.json"
+            progress_path.parent.mkdir(parents=True, exist_ok=True)
+            _atomic_write(
+                progress_path,
+                json.dumps(progress, indent=2) + "\n",
+            )
+            eta = progress["eta_seconds"]
+            eta_text = f"{eta:.0f}s" if eta is not None else "unavailable"
+            current = ", ".join(
+                task["task_id"] for task in progress["current_tasks"]
+            ) or "none"
+            print(
+                f"Progress: {progress['processed_tasks']}/{progress['total_tasks']} processed; "
+                f"completed={progress['completed_tasks']}, failed={progress['failed_tasks']}, "
+                f"blocked={progress['blocked_tasks']}; current={current}; "
+                f"elapsed={progress['elapsed_seconds']:.0f}s; ETA={eta_text}",
+                file=sys.stderr, flush=True,
+            )
+
         def finish(future) -> None:
             row, directory = active.pop(future)
             job = CampaignJob.model_validate_json(row["spec"])
@@ -526,6 +556,7 @@ def run_campaign(
                     (status, result, job.id),
                 )
 
+        publish_progress()
         with ThreadPoolExecutor(
             max_workers=plan.campaign.execution.max_parallel_trials
         ) as pool:
@@ -582,10 +613,12 @@ def run_campaign(
                             )
                         ] = (selected, directory)
                         started += 1
+                        publish_progress()
                     if active:
-                        done, _ = wait(active, return_when=FIRST_COMPLETED)
+                        done, _ = wait(active, timeout=10, return_when=FIRST_COMPLETED)
                         for future in done:
                             finish(future)
+                        publish_progress()
             except (KeyboardInterrupt, WorkerCleanupError):
                 stop.set()
                 for future in list(active):
@@ -593,6 +626,7 @@ def run_campaign(
                 raise
             finally:
                 stop.set()
+                publish_progress()
     summary = campaign_status(ledger)
     summary["last_dispatch"] = {
         "started": started,
@@ -624,51 +658,44 @@ def campaign_status(ledger: Path) -> dict:
     with closing(_connect(ledger)) as connection:
         plan = load_plan(connection)
         rows = list(connection.execute("SELECT id,status,result,attempts FROM jobs"))
-    return _summarize(plan, rows)
+        progress = _campaign_progress(connection, plan)
+    summary = _summarize(plan, rows)
+    summary["progress"] = progress
+    summary["progress_path"] = str(Path(plan.artifact_root) / "progress.json")
+    return summary
+
+
+def _campaign_progress(connection: sqlite3.Connection, plan: CampaignPlan) -> dict:
+    rows = connection.execute(
+        "SELECT j.id,j.status,a.started_at,a.finished_at FROM jobs j "
+        "LEFT JOIN attempts a ON a.job_id=j.id AND a.number=j.attempts "
+        "ORDER BY j.position"
+    )
+    return estimate_execution_progress(
+        [
+            ProgressTask(
+                task_id=row["id"],
+                status=row["status"],
+                stage="execution",
+                started_at=datetime.fromisoformat(row["started_at"])
+                if row["started_at"] else None,
+                finished_at=datetime.fromisoformat(row["finished_at"])
+                if row["finished_at"] else None,
+            )
+            for row in rows
+        ],
+        parallelism=plan.campaign.execution.max_parallel_trials,
+    )
 
 
 def _summarize(plan: CampaignPlan, rows: list) -> dict:
     by_id = {row["id"]: row for row in rows}
-    studies = {}
-    for study in plan.campaign.studies:
-        jobs = [job for job in plan.jobs if job.study == study.id]
-        pairs = [pair for pair in plan.pairs if pair.study == study.id]
-        complete = []
-        eligible = []
-        for pair in pairs:
-            records = [by_id[pair.control_job], by_id[pair.treatment_job]]
-            if all(row["status"] == "completed" for row in records):
-                complete.append(pair.id)
-                results = [json.loads(row["result"]) for row in records]
-                if (
-                    all(
-                        result["gate_passed"] and result["m1_available"]
-                        for result in results
-                    )
-                    and len({result["protocol_sha256"] for result in results}) == 1
-                    and len({result["measurement_identity"] for result in results}) == 1
-                    and len({result["issue_context_sha256"] for result in results}) == 1
-                ):
-                    eligible.append(pair.id)
-        studies[study.id] = {
-            "planned_executions": len(jobs),
-            "execution_statuses": dict(
-                Counter(by_id[job.id]["status"] for job in jobs)
-            ),
-            "declared_blocks": len({(job.cohort, job.slot) for job in jobs}),
-            "assigned_tasks": len(
-                {
-                    (job.subject_id, job.issue_url)
-                    for job in jobs
-                    if job.subject_id and job.issue_url
-                }
-            ),
-            "unique_subjects": len({job.subject_id for job in jobs if job.subject_id}),
-            "comparisons": dict(Counter(pair.comparison for pair in pairs)),
-            "complete_pairs": len(complete),
-            "incomplete_pairs": len(pairs) - len(complete),
-            "gate_and_m1_eligible_pairs": len(eligible),
-        }
+    conditions = {
+        condition: dict(Counter(
+            by_id[job.id]["status"] for job in plan.jobs if job.condition == condition
+        ))
+        for condition in sorted({job.condition for job in plan.jobs})
+    }
     return {
         "campaign_id": plan.campaign.campaign_id,
         "mode": plan.campaign.mode,
@@ -677,21 +704,18 @@ def _summarize(plan: CampaignPlan, rows: list) -> dict:
         if plan.campaign.model.provider == "CopilotSDK"
         else "requested-not-independently-verified",
         "planned_executions": len(plan.jobs),
-        "planned_pair_records": len(plan.pairs),
+        "selected_tasks": len({job.task_config for job in plan.jobs}),
+        "planned_blocks": len({job.block_key for job in plan.jobs}),
         "execution_statuses": dict(Counter(row["status"] for row in rows)),
         "blocker_counts": dict(
             Counter(reason for job in plan.jobs for reason in job.blockers)
-        ),
-        "registry_rows": len(plan.registry_audit),
-        "malformed_registry_rows": sum(
-            bool(row["errors"]) for row in plan.registry_audit
         ),
         "exhausted_trials": sum(
             row["status"] in {"failed", "interrupted"}
             and row["attempts"] >= plan.campaign.execution.max_attempts_per_trial
             for row in rows
         ),
-        "studies": studies,
+        "conditions": conditions,
     }
 
 
@@ -702,7 +726,7 @@ def _atomic_write(path: Path, content: str) -> None:
         temporary = Path(stream.name)
         stream.write(content)
     try:
-        temporary.replace(path)
+        replace_atomic(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -720,11 +744,15 @@ def export_campaign(ledger: Path, output: Path) -> None:
                 "SELECT * FROM attempts ORDER BY job_id,number"
             )
         ]
+        progress = _campaign_progress(connection, plan)
     output.mkdir(parents=True, exist_ok=True)
     _atomic_write(output / "plan.json", plan.model_dump_json(indent=2))
+    summary = _summarize(plan, list(rows.values()))
+    summary["progress"] = progress
+    summary["progress_path"] = str(Path(plan.artifact_root) / "progress.json")
     _atomic_write(
         output / "summary.json",
-        json.dumps(_summarize(plan, list(rows.values())), indent=2),
+        json.dumps(summary, indent=2),
     )
     _atomic_write(output / "attempts.json", json.dumps(attempts, indent=2))
     with io.StringIO(newline="") as stream:
@@ -732,11 +760,10 @@ def export_campaign(ledger: Path, output: Path) -> None:
             stream,
             fieldnames=[
                 "job_id",
-                "study",
+                "task_config",
                 "block",
                 "subject_id",
                 "issue_url",
-                "set",
                 "repetition",
                 "variant",
                 "condition",
@@ -750,11 +777,10 @@ def export_campaign(ledger: Path, output: Path) -> None:
             writer.writerow(
                 {
                     "job_id": job.id,
-                    "study": job.study,
+                    "task_config": job.task_config,
                     "block": job.block_key,
                     "subject_id": job.subject_id,
                     "issue_url": job.issue_url,
-                    "set": job.set_index,
                     "repetition": job.repetition,
                     "variant": job.variant,
                     "condition": job.condition,
@@ -764,44 +790,62 @@ def export_campaign(ledger: Path, output: Path) -> None:
                 }
             )
         _atomic_write(output / "executions.csv", stream.getvalue())
-    with io.StringIO(newline="") as stream:
-        writer = csv.DictWriter(
-            stream,
-            fieldnames=[
-                "pair_id",
-                "study",
-                "comparison",
-                "block",
-                "control_job",
-                "treatment_job",
-            ],
-        )
-        writer.writeheader()
-        writer.writerows(
-            {
-                "pair_id": pair.id,
-                "study": pair.study,
-                "comparison": pair.comparison,
-                "block": pair.block_key,
-                "control_job": pair.control_job,
-                "treatment_job": pair.treatment_job,
-            }
-            for pair in plan.pairs
-        )
-        _atomic_write(output / "pairs.csv", stream.getvalue())
+
+
+def prepare_campaign_repositories(plan: CampaignPlan) -> dict:
+    verify_plan_inputs(plan)
+    configuration = plan.campaign.repositories
+    if configuration is None:
+        raise ValueError("Configure repositories.root and repositories.worktree_root first.")
+    tasks: dict[str, tuple[Path, Path, str, str, str]] = {}
+    for job in plan.jobs:
+        source, worktree = job.source_repo_path, job.repo_path
+        url, branch, base = job.repository_url, job.repository_branch, job.base_commit
+        if not source or not worktree or not url or not branch or not base:
+            raise ValueError(
+                f"Cannot prepare {job.slot}: a valid registered repository and pinned "
+                "base_commit are required; latest-main fallback is not permitted."
+            )
+        tasks.setdefault(worktree, (Path(source), Path(worktree), url, base, branch))
+    prepared = [
+        prepare_repository(
+            *task,
+            configuration.git_timeout_seconds,
+        ).model_dump(mode="json")
+        for task in tasks.values()
+    ]
+    record = {
+        "campaign_id": plan.campaign.campaign_id,
+        "manifest_sha256": plan.inputs[plan.manifest_path],
+        "prepared_at": _now(),
+        "repositories": prepared,
+    }
+    output = Path(plan.artifact_root) / "repository-preparation.json"
+    output.parent.mkdir(parents=True, exist_ok=True)
+    _atomic_write(output, json.dumps(record, indent=2))
+    return record
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Configure, inspect and resume paired study campaigns."
+        description="Configure, collect and resume campaign executions."
     )
     commands = parser.add_subparsers(dest="action", required=True)
+    preparing = commands.add_parser(
+        "prepare-repositories",
+        help="Explicitly clone/fetch sources and create pinned experiment branch/worktrees.",
+    )
+    preparing.add_argument("--config", type=Path, required=True)
     planning = commands.add_parser(
         "plan", help="Validate and persist a plan without launching experiments."
     )
     planning.add_argument("--config", type=Path, required=True)
     planning.add_argument("--ledger", type=Path)
     planning.add_argument("--export", type=Path)
+    planning.add_argument(
+        "--model",
+        help="Override the campaign model with a registered alias before freezing the plan.",
+    )
     running = commands.add_parser(
         "run", help="Explicitly execute eligible trials from an initialized ledger."
     )
@@ -817,9 +861,17 @@ def main(argv: list[str] | None = None) -> int:
     recovery.add_argument("--ledger", type=Path, required=True)
     recovery.add_argument("--acknowledge-workers-stopped", action="store_true")
     args = parser.parse_args(argv)
+    if args.action in {"plan", "prepare-repositories"}:
+        plan = (
+            build_campaign_plan(args.config, model_alias=args.model)
+            if getattr(args, "model", None) is not None
+            else build_campaign_plan(args.config)
+        )
+    if args.action == "prepare-repositories":
+        print(json.dumps(prepare_campaign_repositories(plan), indent=2))
+        return 0
     summary = None
     if args.action == "plan":
-        plan = build_campaign_plan(args.config)
         ledger = initialize_ledger(plan, args.ledger)
         if args.export:
             export_campaign(ledger, args.export)
