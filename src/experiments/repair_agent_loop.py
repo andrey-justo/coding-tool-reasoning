@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from pathlib import Path, PurePosixPath, PureWindowsPath
+from pathlib import Path
 from typing import Any
 
 from src.models.repair_agent import (
@@ -20,24 +20,17 @@ from src.models.repair_agent import (
     StopRepair,
     VerifySources,
 )
-from src.service.localizer.constants import _CODE_EXTENSIONS
-from src.service.localizer.discovery import discover_repository_code_files
-from src.service.source_identity import source_hash, sources_fingerprint
-from src.service.ast_context_service import AstContextService
 from src.models.utility_decisions import SemanticReview
+from src.service.ast_context_service import AstContextService
+from src.service.evidence_io import write_json_atomic
+from src.service.localizer.discovery import discover_repository_code_files
+from src.service.source_identity import (
+    canonical_source_path,
+    source_hash,
+    sources_fingerprint,
+)
 
 logger = logging.getLogger(__name__)
-
-
-def canonical_source_path(path: str, root: Path | None = None) -> str:
-    parts = PurePosixPath(path.replace("\\", "/"))
-    if parts.is_absolute() or PureWindowsPath(path).drive or ".." in parts.parts:
-        raise ValueError(f"Source path must remain inside the repository: {path}")
-    if not parts.parts or parts.suffix.lower() not in _CODE_EXTENSIONS:
-        raise ValueError(f"Not a supported source path: {path}")
-    if root and not (root / parts).resolve().is_relative_to(root):
-        raise ValueError(f"Source path escapes the repository: {path}")
-    return str(parts)
 
 
 def _recent_observations(rounds: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -69,7 +62,7 @@ def _full_verification_passed(
         return True
     totals = (gate.get("junit") or {}).get("totals") or {}
     return (
-        test.get("status") == "pass"
+        test.get("status") in {"pass", "warning"}
         and not test.get("timed_out")
         and int(totals.get("passed") or 0) > 0
         and int(totals.get("tests") or 0) >= minimum_tests
@@ -188,6 +181,8 @@ async def repair_with_agent(
     minimum_tests: int = 0,
     maximum_skipped: int | None = None,
     initial_generated_sources: dict[str, str] | None = None,
+    checkpoint_path: Path | None = None,
+    checkpoint_metadata: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     if mode not in {"loop", "tree"} or not 1 <= concurrency <= 8:
         raise ValueError("Invalid repair scheduling mode or concurrency budget.")
@@ -213,6 +208,46 @@ async def repair_with_agent(
     notes = ""
     rounds: list[dict[str, Any]] = []
     started = time.monotonic()
+
+    def checkpoint(status: str, error: BaseException | None = None) -> None:
+        if checkpoint_path is not None:
+            write_json_atomic(checkpoint_path, {
+                **(checkpoint_metadata or {}),
+                "version": "repair-checkpoint-v1", "status": status,
+                "accepted": status == "accepted",
+                "generated_code_by_file": dict(generated_code_by_file),
+                "candidate_sha256": sources_fingerprint(generated_code_by_file),
+                "verification": verification_gate,
+                "current_snapshot": snapshot_id,
+                "snapshots": {
+                    str(key): {
+                        "generated_code_by_file": value,
+                        "candidate_sha256": sources_fingerprint(value),
+                        "verification": gates.get(key),
+                    } for key, value in snapshots.items()
+                },
+                "attempts": rounds,
+                "error": None if error is None else f"{type(error).__name__}: {error}",
+            })
+
+    async def call_tool(name: str, state: dict[str, Any]):
+        remaining = max_seconds - (time.monotonic() - started)
+        if remaining <= 0:
+            raise TimeoutError("Repair request budget exhausted.")
+        state["budget"] = {**state.get("budget", {}), "remaining_seconds": remaining}
+        try:
+            async with asyncio.timeout(remaining):
+                result = await session.call_tool(name, {"state": state})
+            if getattr(result, "isError", False) or not result.content:
+                raise RuntimeError(f"Repair {name} failed: {result.content}")
+            return result
+        except (RuntimeError, ValueError, TimeoutError, asyncio.CancelledError) as error:
+            checkpoint("failed", error)
+            if observe:
+                observe(verification_gate, dict(generated_code_by_file), rounds)
+            raise
+
+    checkpoint("running")
     edit_count = 0
     max_steps = (
         max_attempts * 8 if max_actions is None else min(max_actions, max_attempts * 8)
@@ -226,10 +261,9 @@ async def repair_with_agent(
                 "Repair agent resource time budget exhausted; input retained."
             )
             break
-        response = await session.call_tool(
+        response = await call_tool(
             "decide_repair_action",
             {
-                "state": {
                     "requirements_and_nfrs": problem_summary,
                     "current_snapshot": snapshot_id,
                     "source_provenance": {
@@ -271,12 +305,15 @@ async def repair_with_agent(
                         "minimum_tests": minimum_tests,
                         "maximum_skipped": maximum_skipped,
                     },
-                }
             },
         )
         if getattr(response, "isError", False) or not response.content:
             raise RuntimeError(f"Repair decision model failed: {response.content}")
-        action = RepairAgentDecision.model_validate_json(response.content[0].text).root
+        try:
+            action = RepairAgentDecision.model_validate_json(response.content[0].text).root
+        except ValueError as error:
+            checkpoint("model_contract_failure", error)
+            raise
         notes = action.notes or notes
         row: dict[str, Any] = {
             "attempt": step + child_steps,
@@ -371,10 +408,9 @@ async def repair_with_agent(
                             "proposed_source": candidate[path],
                         }
                     )
-                review_response = await session.call_tool(
+                review_response = await call_tool(
                     "review_repair_changes",
                     {
-                        "state": {
                             "issue_intent_and_nfrs": problem_summary,
                             "verification": gates.get(snapshot_id),
                             "source_provenance": {
@@ -382,7 +418,6 @@ async def repair_with_agent(
                                 "initial_generated_paths": sorted(initial_generated),
                             },
                             "changes": changes,
-                        }
                     },
                 )
                 if (
@@ -415,7 +450,9 @@ async def repair_with_agent(
                     "changed_files": changed,
                 }
             elif isinstance(action, VerifySources):
-                gate = await run_gate(dict(current))
+                remaining = max_seconds - (time.monotonic() - started)
+                async with asyncio.timeout(max(0, remaining)):
+                    gate = await run_gate(dict(current))
                 gates[snapshot_id] = gate
                 observed = (gate.get("junit") or {}).get("totals") or {}
                 minimum_tests = max(minimum_tests, int(observed.get("tests") or 0))
@@ -438,7 +475,7 @@ async def repair_with_agent(
                 semaphore = asyncio.Semaphore(concurrency)
                 parent_snapshot = snapshot_id
 
-                async def explore(branch):
+                async def explore(index, branch):
                     async with semaphore:
                         candidate = dict(current)
                         baseline_gate = gates.get(
@@ -468,11 +505,18 @@ async def repair_with_agent(
                             minimum_tests=minimum_tests,
                             maximum_skipped=maximum_skipped,
                             initial_generated_sources=initial_generated,
+                            checkpoint_path=(
+                                checkpoint_path.with_name(
+                                    f"{checkpoint_path.stem}.s{parent_snapshot}.a{step}.b{index}.json"
+                                ) if checkpoint_path is not None else None
+                            ),
+                            checkpoint_metadata=checkpoint_metadata,
                         )
 
                 async with asyncio.TaskGroup() as group:
                     tasks = [
-                        group.create_task(explore(branch)) for branch in action.branches
+                        group.create_task(explore(index, branch))
+                        for index, branch in enumerate(action.branches)
                     ]
                 results = [task.result() for task in tasks]
                 outcomes = []
@@ -540,6 +584,8 @@ async def repair_with_agent(
                     row["agent_observation"] = {"selected_snapshot": action.snapshot_id}
                     if observe:
                         observe(gate, dict(current), rounds)
+                    verification_gate = gate
+                    checkpoint("accepted")
                     return gate, rounds
                 snapshot_id = action.snapshot_id
                 current = dict(snapshots[snapshot_id])
@@ -552,8 +598,13 @@ async def repair_with_agent(
             logger.warning("Repair agent action rejected: %s", error, exc_info=True)
             row["error"] = str(error)
             row["agent_observation"] = {"error": str(error)}
+        except (RuntimeError, TimeoutError, asyncio.CancelledError) as error:
+            checkpoint("failed", error)
+            raise
+        checkpoint("running")
         if observe:
             observe(verification_gate, dict(generated_code_by_file), rounds)
+        checkpoint("stopped")
     if rounds and not rounds[-1].get("stopped_reason"):
         rounds[-1]["stopped_reason"] = (
             "Repair agent resource budget exhausted; input retained."

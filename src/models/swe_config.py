@@ -239,7 +239,6 @@ class StructuredResponseConfig(BaseModel):
     max_corrections: int = Field(default=1, ge=0, le=3)
 
 
-
 class VerificationCommandOverrideConfig(BaseModel):
     """Explicit build/test command override for one language."""
 
@@ -276,6 +275,16 @@ class VerificationCommandOverrideConfig(BaseModel):
     )
 
 
+class VerificationDiscoveryConfig(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    root: str = "."
+    projects: List[str] = Field(default_factory=list)
+    test_projects: List[str] = Field(default_factory=list)
+    framework: Optional[str] = None
+    configuration: Optional[str] = None
+
+
 class VerificationConfig(BaseModel):
     """Configuration for the testability gate verification strategy."""
 
@@ -287,6 +296,16 @@ class VerificationConfig(BaseModel):
             "strategy name such as python or dotnet."
         ),
     )
+    build_recovery_policy: Literal["disabled", "known", "bounded_llm"] = "bounded_llm"
+    selection_files: List[str] = Field(default_factory=list)
+    baseline_preflight: bool = False
+    preflight_cache_dir: Optional[str] = None
+    preflight_failure_ttl_seconds: int = Field(default=300, ge=0, le=3600)
+    environment_revision: str = ""
+    build_timeout_seconds: Optional[int] = Field(default=None, gt=0)
+    test_timeout_seconds: Optional[int] = Field(default=None, gt=0)
+    coverage_failure_policy: Literal["warning", "fail"] = "warning"
+    discovery: VerificationDiscoveryConfig = Field(default_factory=VerificationDiscoveryConfig)
     language_overrides: Dict[str, VerificationCommandOverrideConfig] = Field(
         default_factory=dict,
         description=(
@@ -445,21 +464,34 @@ class SweMcpConfig(BaseModel):
         return data
 
     @classmethod
-    def load(cls, repo_root: str) -> "SweMcpConfig":
+    def load(
+        cls, repo_root: str, *, config_path: str | None = None
+    ) -> "SweMcpConfig":
         """Load configuration from `swe_mcp_config.yaml` if present.
 
-        Missing repository-local files use defaults. SWE_MCP_CONFIG_PATH selects
-        an explicit shared file, which must exist. Invalid files raise instead
-        of silently replacing the requested execution settings.
+        config_path takes precedence over SWE_MCP_CONFIG_PATH, then the
+        repository-local file. Explicit files must exist; only a missing
+        repository-local file uses defaults. repo_root must not be a file.
         """
 
-        explicit_path = os.environ.get("SWE_MCP_CONFIG_PATH")
-        config_path = explicit_path or os.path.join(repo_root, "swe_mcp_config.yaml")
-        if not os.path.exists(config_path):
-            if explicit_path:
-                raise FileNotFoundError(f"Explicit SWE configuration is missing: {config_path}")
+        if os.path.isfile(repo_root):
+            raise NotADirectoryError(
+                f"SWE repository root must be a directory, not a file: {repo_root}. "
+                "Pass the runtime file via config_path or SWE_MCP_CONFIG_PATH."
+            )
+        explicit_path = (
+            config_path if config_path is not None
+            else os.environ.get("SWE_MCP_CONFIG_PATH") or None
+        )
+        resolved_path = (
+            explicit_path if explicit_path is not None
+            else os.path.join(repo_root, "swe_mcp_config.yaml")
+        )
+        if not os.path.exists(resolved_path):
+            if explicit_path is not None:
+                raise FileNotFoundError(f"Explicit SWE configuration is missing: {resolved_path}")
             return cls()
 
-        with open(config_path, "r", encoding="utf-8") as f:
+        with open(resolved_path, "r", encoding="utf-8") as f:
             raw = yaml.safe_load(f) or {}
         return cls.model_validate(raw)

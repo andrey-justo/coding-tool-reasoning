@@ -66,5 +66,11 @@ next steps and unsatisfied requirements in notes, which persist between turns.
 Return one action as JSON only matching this schema:
 {{ SCHEMA }}
 
+Do not invoke tools directly or return XML, Markdown, or multiple actions.
+For example, a literal search decision includes every required field:
+{"action":"search_sources","query":"CreateRegistration","rationale":"Locate the existing contract.","notes":""}
+Use the schema for the required fields of other actions. Never omit an action's
+arguments, and do not use a read_source path as a search_sources query by default.
+
 Repair state:
 {{ INPUT_JSON }}

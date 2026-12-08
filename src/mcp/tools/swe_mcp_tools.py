@@ -142,6 +142,7 @@ class SweMcpToolRegistry:
         timeout_seconds: int = 300,
         focus_files: Optional[List[str]] = None,
         compile_only: bool = False,
+        total_timeout_seconds: float | None = None,
     ) -> dict[str, Any]:
         return self._verify_testability_gate_tool.execute(
             repo_path=repo_path,
@@ -150,6 +151,7 @@ class SweMcpToolRegistry:
             timeout_seconds=timeout_seconds,
             focus_files=focus_files,
             compile_only=compile_only,
+            total_timeout_seconds=total_timeout_seconds,
         )
 
     def decide_repair_action(self, state: dict[str, Any]) -> dict[str, Any]:
@@ -253,6 +255,7 @@ class SweMcpToolRegistry:
             timeout_seconds: int = 300,
             focus_files: Optional[List[str]] = None,
             compile_only: bool = False,
+            total_timeout_seconds: float | None = None,
         ) -> dict[str, Any]:
             return await asyncio.to_thread(
                 self.verify_testability_gate,
@@ -262,6 +265,7 @@ class SweMcpToolRegistry:
                 timeout_seconds=timeout_seconds,
                 focus_files=focus_files,
                 compile_only=compile_only,
+                total_timeout_seconds=total_timeout_seconds,
             )
 
         @mcp.tool()

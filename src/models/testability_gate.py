@@ -7,6 +7,7 @@ from typing import Any
 @dataclass
 class VerificationCommandResult:
     status: str = "not-run"
+    failure_category: str | None = None
     command: list[str] | None = None
     exit_code: int | None = None
     duration_seconds: float | None = None
@@ -23,6 +24,9 @@ class VerificationCommandResult:
 class VerificationCoverageResult:
     available: bool = False
     path: str | None = None
+    line_percent: float | None = None
+    threshold_met: bool | None = None
+    paths: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -30,6 +34,7 @@ class VerificationJunitResult:
     available: bool = False
     path: str | None = None
     totals: dict[str, int] | None = None
+    paths: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -63,6 +68,7 @@ class VerifyTestabilityGateResult:
     test_pass_rate_source: str = "not-run"
     test_pass_rate: TestPassRateResult | None = None
     log_lines: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
