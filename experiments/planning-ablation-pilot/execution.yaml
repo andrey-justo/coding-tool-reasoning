@@ -1,0 +1,32 @@
+conditions:
+- id: no-plan
+  worker: mcp_supervised
+  planning_mode: none
+  strictness: 0.5
+- id: generic-plan
+  worker: mcp_supervised
+  planning_mode: generic
+  strictness: 0.5
+- id: grounded-plan
+  worker: mcp_supervised
+  planning_mode: grounded
+  strictness: 0.5
+order_seed: 20261129
+max_parallel_trials: 1
+max_attempts_per_trial: 1
+trial_timeout_seconds: 7200
+verification_timeout_seconds: 2400
+require_complete_blocks: true
+repair:
+  repair_mode: tree
+  repair_concurrency: 1
+  repair_agent_max_seconds: 600
+  max_build_repair_attempts: 3
+  max_generation_concurrency: 1
+verification:
+  project_type: auto
+  language_overrides: {}
+repositories:
+  root: out\repositories
+  worktree_root: out\study-worktrees
+  git_timeout_seconds: 900

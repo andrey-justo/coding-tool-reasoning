@@ -90,7 +90,11 @@ def pilot(tmp_path: Path) -> tuple[Path, PilotConfig]:
     path = tmp_path / "pilot.yaml"
     path.write_text(yaml.safe_dump(config.model_dump()), encoding="utf-8")
     (tmp_path / "task.yaml").write_text(
-        yaml.safe_dump({"issue_url": config.issue_url}),
+        yaml.safe_dump({
+            "issue_url": config.issue_url,
+            "repository_url": config.issue_url.split("/issues/")[0],
+            "runtime_profile": "swe_mcp_config.yaml",
+        }),
         encoding="utf-8",
     )
     (tmp_path / "source.json").write_text(

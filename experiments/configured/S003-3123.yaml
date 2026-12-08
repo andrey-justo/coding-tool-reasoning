@@ -1,4 +1,6 @@
 subject_id: S003
+repository_url: https://github.com/StackExchange/StackExchange.Redis
+runtime_profile: swe_mcp_config.yaml
 issue_url: https://github.com/StackExchange/StackExchange.Redis/issues/3123
 base_commit: null
 repo_path: null
