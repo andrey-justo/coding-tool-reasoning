@@ -1,4 +1,6 @@
 subject_id: S009
+repository_url: https://github.com/dotnet/efcore
+runtime_profile: swe_mcp_config.yaml
 issue_url: https://github.com/dotnet/efcore/issues/38032
 base_commit: null
 repo_path: null
