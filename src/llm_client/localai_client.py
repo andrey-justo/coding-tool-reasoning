@@ -52,7 +52,7 @@ class LocalAIClient:
             headers["Authorization"] = f"Bearer {self.api_key}"
         return headers
 
-    def chat(self, prompt, model=None, **kwargs):
+    def chat(self, prompt, model=None, *, request_timeout=None, **kwargs):
         """
         Send a chat completion request to LocalAI.
 
@@ -71,6 +71,9 @@ class LocalAIClient:
         Raises:
             TextLLMException: On network errors or request failures
         """
+        timeout = min(self.timeout, request_timeout) if request_timeout is not None else self.timeout
+        if timeout <= 0:
+            raise ValueError("Request timeout must be positive")
         # Use chat completions endpoint format
         url = f"{self.endpoint}/v1/chat/completions"
         payload = {
@@ -94,7 +97,7 @@ class LocalAIClient:
                 url,
                 headers=self._headers(),
                 json=payload,
-                timeout=(10, self.timeout),
+                timeout=(min(10, timeout), timeout),
                 stream=False,  # Load full response before processing
             )
 

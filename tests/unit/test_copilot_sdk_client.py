@@ -1,12 +1,19 @@
 import asyncio
+import json
+import logging
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from copilot.session_events import AssistantMessageData, SessionEvent, SessionEventType
+from copilot.session_events import (
+    AssistantMessageData,
+    AssistantUsageData,
+    SessionEvent,
+    SessionEventType,
+)
 
 from src.errors.TextLLMException import TextLLMException
 from src.llm_client.copilot_sdk_client import CopilotSDKClient
@@ -67,6 +74,14 @@ def test_text_only_session_and_cleanup(sdk):
     factory.return_value.__aexit__.assert_awaited_once()
 
 
+def test_request_budget_caps_sdk_timeout_without_mutating_shared_client(sdk):
+    _, _, session = sdk
+    client = CopilotSDKClient("gpt-5.3-codex", timeout=600)
+    assert client.chat("prompt", request_timeout=2.5) == "generated"
+    session.send_and_wait.assert_awaited_once_with("prompt", timeout=2.5)
+    assert client.timeout == 600
+
+
 @pytest.mark.asyncio
 async def test_sync_chat_inside_existing_event_loop(sdk):
     assert CopilotSDKClient("gpt-5.3-codex").chat("prompt") == "generated"
@@ -87,6 +102,45 @@ def test_model_discovery(sdk):
     assert CopilotSDKClient.list_models() == [
         {"id": "gpt-5.3-codex", "name": "GPT-5.3-Codex"}
     ]
+
+
+def test_usage_events_are_logged_once_with_sdk_cost_units(sdk, caplog):
+    _, client, session = sdk
+    caplog.set_level(logging.INFO, logger="src.llm_client.copilot_sdk_client")
+    usage = SessionEvent(
+        data=AssistantUsageData(
+            model="reported-model",
+            input_tokens=12,
+            output_tokens=4,
+            cost=0.25,
+            duration=timedelta(seconds=1.5),
+        ),
+        id=uuid4(),
+        timestamp=datetime.now(timezone.utc),
+        type=SessionEventType.ASSISTANT_USAGE,
+    )
+
+    async def send(prompt, **kwargs):
+        observe = client.create_session.call_args.kwargs["on_event"]
+        observe(usage)
+        observe(usage)
+        return _message("generated")
+
+    session.send_and_wait.side_effect = send
+    assert CopilotSDKClient("gpt-5.3-codex").chat("prompt") == "generated"
+    rows = [
+        json.loads(record.message.removeprefix("Copilot usage "))
+        for record in caplog.records
+        if record.message.startswith("Copilot usage ")
+    ]
+    assert len(rows) == 1
+    assert rows[0]["input_tokens"] == 12
+    assert rows[0]["output_tokens"] == 4
+    assert rows[0]["reported_model"] == "reported-model"
+    assert rows[0]["requested_model"] == "gpt-5.3-codex"
+    assert rows[0]["sdk_reported_cost"] == 0.25
+    assert rows[0]["duration_seconds"] == 1.5
+    assert "not established as currency" in rows[0]["cost_unit"]
 
 
 @pytest.mark.parametrize("content", ["", "   "])
@@ -271,7 +325,10 @@ def test_concurrent_requests_share_runtime_but_not_sessions(sdk):
 
 def test_chunk_concurrency_defaults_to_serial_and_is_bounded():
     assert ToolExecutionConfig().max_generation_concurrency == 1
-    assert ToolExecutionConfig(max_generation_concurrency=3).max_generation_concurrency == 3
+    assert (
+        ToolExecutionConfig(max_generation_concurrency=3).max_generation_concurrency
+        == 3
+    )
     for invalid in (0, 9):
         with pytest.raises(ValueError):
             ToolExecutionConfig(max_generation_concurrency=invalid)

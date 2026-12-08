@@ -3,6 +3,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
+from src.models.swe_config import StructuredResponseConfig
 from src.models.utility_decisions import DiagnosticSymbols, SemanticReview
 from src.service.tool_prompt_template_service import ToolPromptTemplateError
 from src.service.utility_llm_service import MAX_RESPONSE_CORRECTIONS, UtilityLlmService
@@ -18,6 +19,69 @@ class ScriptedClient:
         if isinstance(self.response, Exception):
             raise self.response
         return self.response
+
+
+def test_response_correction_shares_original_request_deadline(monkeypatch):
+    clock = iter([10.0, 12.0])
+    monkeypatch.setattr("src.service.utility_llm_service.time.monotonic", lambda: next(clock))
+    budgets = []
+
+    class Client:
+        def chat(self, prompt, *, request_timeout):
+            budgets.append(request_timeout)
+            return "invalid" if len(budgets) == 1 else (
+                '{"approved": true, "rationale": "Grounded.", "concerns": []}'
+            )
+
+    result = UtilityLlmService(Client()).complete(
+        "repair_review", SemanticReview, {}, deadline=15.0,
+    )
+    assert result.approved
+    assert budgets == [5.0, 3.0]
+
+
+def test_expired_budget_prevents_model_call(monkeypatch):
+    monkeypatch.setattr("src.service.utility_llm_service.time.monotonic", lambda: 10.0)
+    client = ScriptedClient("{}")
+    with pytest.raises(TimeoutError, match="budget exhausted"):
+        UtilityLlmService(client).complete("repair_review", SemanticReview, {}, deadline=9.0)
+    assert client.prompts == []
+
+
+def test_complete_accepts_only_an_entire_json_fence_and_records_transport():
+    client = ScriptedClient(
+        '```json\n{"approved": true, "rationale": "Grounded.", "concerns": []}\n```'
+    )
+    utility = UtilityLlmService(client)
+    assert utility.complete("repair_review", SemanticReview, {}).approved
+    assert len(client.prompts) == 1
+    assert utility.response_attempts[0]["transformation"] == "whole-response-json-fence"
+    assert utility.response_attempts[0]["raw_sha256"] != utility.response_attempts[0]["normalized_sha256"]
+
+
+@pytest.mark.parametrize("response", [
+    'Prose\n```json\n{"approved":true,"rationale":"Grounded.","concerns":[]}\n```',
+    '<invoke name="search_sources">query</invoke>',
+    '{"approved":true,"rationale":"Grounded.","concerns":[]} {}',
+    '```json\n{}\n```\n```json\n{}\n```',
+])
+def test_transport_does_not_extract_arbitrary_json_or_translate_actions(response):
+    with pytest.raises(ValidationError):
+        UtilityLlmService(ScriptedClient(response)).complete(
+            "repair_review", SemanticReview, {}
+        )
+
+
+def test_response_policy_can_disable_fences_and_corrections():
+    client = ScriptedClient('```json\n{}\n```')
+    utility = UtilityLlmService(
+        client, response_config=StructuredResponseConfig(
+            allow_json_fence=False, max_corrections=0
+        )
+    )
+    with pytest.raises(ValidationError):
+        utility.complete("repair_review", SemanticReview, {})
+    assert len(client.prompts) == 1
 
 
 def test_custom_utility_root_renders_schema_and_preserves_input_placeholders(tmp_path):
