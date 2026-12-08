@@ -39,7 +39,7 @@ Status legend used below:
 - **Outcome**: the supervisor workflow is usable end-to-end for one repo.
 - **Deliverables**:
   - Two-stage workflow produces plans + judgments for a given change. **Status**: Done (MCP tools implemented).
-  - Configurable focus and judging-prompt guidance. **Status**: Partial (configuration exists; strictness effectiveness is not established and its research evaluation is deferred).
+  - Configurable focus and judging-prompt guidance. **Status**: Partial (configuration exists; RQ4a intervention design is required before effectiveness evaluation).
 
 ### M2 — Experiment harness foundations (Must)
 
@@ -116,20 +116,27 @@ Status legend used below:
 
 ## Tracking
 
-### Strictness research review (deferred)
+### RQ4a intervention design
 
-- **Status**: Deferred; not part of the active research or supplied campaign.
-- Review whether varying judging strictness has a justified research question
-  before adopting a configuration study or the provisional RQ4a label.
-- Current `judging.strictness` only supplies numeric and lenient/balanced/strict
-  guidance to the final AI judge. It does not enforce acceptance thresholds,
-  analyzer rules, test requirements, or repair budgets. Runtime support remains
-  available at the unchanged default; it is not evidence of effectiveness.
-- Before any future study, define the intervention, outcomes, independent
-  reference judgments, task dependence, sampling and analysis plan, and budget.
-  Distinguish repeated judging of frozen patches from full generation runs.
-- No strictness executions or comparisons are included in the active campaign.
-  Research inclusion requires review and an explicitly approved protocol.
+- **Status**: Design required; RQ4a remains in the research, but is not yet
+  enabled in the supplied campaign.
+- Effectiveness concerns generated code changes. A different final judge
+  verdict alone does not demonstrate improved code.
+- The supervisor's permitted interventions are issue-description clarification
+  or enrichment, additional grounded clues, and halt/continue guidance.
+  The supervisor does not directly rewrite the coding agent's patch.
+- Define low/medium/high action criteria and trace their evidence sources before
+  execution. Preserve task intent and historical evidence boundaries; do not
+  introduce reference-solution leakage.
+- Keep verification requirements, analyzer rules and resource budgets matched.
+  Record interventions, verdicts, structural delta, verification, actual
+  resource use, completion and halt reasons separately. Predefine handling of
+  halted/unmeasurable attempts without dropping them from accounting.
+- Current `judging.strictness` changes only final judging-prompt guidance;
+  its unchanged runtime support is not the proposed intervention.
+- Reuse existing task inputs, campaign conditions, runtime configuration and
+  ledger. Do not add a separate policy configuration or generated execution
+  layer. See the [research design](../experiments/experiment-design.md#rq4a---supervisory-configuration-sensitivity).
 
 ### Repair search backlog
 

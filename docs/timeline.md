@@ -107,8 +107,10 @@ close the prototype-level evidence needed to start the main study.
 - Raw experiment data (versioned, anonymized) for RQ1-RQ4 using the 3-5 set protocol
 - Data quality report (missing values, outliers, LLM failures)
 
-Strictness research is deferred to [roadmap review](requirements/roadmap.md#strictness-research-review-deferred)
-and has no data-collection commitment in this phase.
+RQ4a remains in the research plan. Before scheduling its data collection,
+define and implement the supervisory intervention within the existing
+configuration structure and qualify its outcome/halting rules. See the
+[roadmap](requirements/roadmap.md#rq4a-intervention-design).
 
 ---
 

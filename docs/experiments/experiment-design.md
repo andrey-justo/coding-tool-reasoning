@@ -82,13 +82,49 @@ Additional metrics for future implementation are tracked separately in `docs/req
 
 ---
 
-## Deferred configuration research
+## RQ4a - Supervisory Configuration Sensitivity
 
-Strictness is not part of the active research design. The previously proposed
-RQ4a configuration study, levels, run budget and statistical tests are withdrawn
-pending [roadmap review](../requirements/roadmap.md#strictness-research-review-deferred).
-The existing runtime setting changes judging-prompt guidance, not enforced
-rejection or escalation thresholds.
+RQ4a remains part of the research. The qualification document
+(*Quali_Doutorado_Andrey*, section 4.5.10, printed p. 134, Table 17; printed
+p. 138, Table 21) compares supervisory strictness levels using verdict and
+structural delta. Removing the current campaign conditions does not withdraw
+that question.
+
+**Effectiveness concerns generated code changes, not the judge's approval rate.**
+A final judging-prompt setting can change a verdict, but cannot causally improve
+the patch already generated. Rejudging a frozen patch is a judge-sensitivity
+measurement, not evidence that supervision improves code.
+
+**Intervention boundary (design, not implemented here):** the supervisor may
+clarify or enrich the issue description supplied to the coding agent, provide
+additional grounded clues, or halt/continue the supervised attempt. It must not
+rewrite the generated patch itself or change the requested task. The coding
+agent remains responsible for producing and revising code. Supplemental clues
+must respect the same historical evidence cutoff and must not expose held-out
+solutions or evaluation answers.
+
+Define how low/medium/high differ in these permitted actions before enabling
+the comparison. Do not equate the existing 0.2/0.5/0.8 prompt values with a
+qualified intervention. Keep task/revision, model, verification requirements,
+analyzer rules and resource budgets matched across conditions; differences in
+actual resource use and halting are recorded outcomes.
+
+Measure structural delta independently of the supervisor's verdict, alongside
+verification outcomes, completion and halt reasons. Retain all assigned
+attempts in accounting; do not silently drop halted attempts, assign missing
+measurements a zero delta, or claim improvement from selected accepted patches.
+The treatment of halted and unmeasurable attempts must be specified before
+execution.
+
+**Configuration:** retain the existing shared task YAMLs, campaign conditions,
+runtime settings and frozen ledger. No separate strictness/policy file layer,
+new study hierarchy or generated per-execution YAMLs is needed.
+
+**Readiness:** RQ4a is retained, but its intervention is not operationalized.
+The supplied campaign does not schedule it yet. Define the action criteria,
+evidence provenance, outcome handling and analysis before enabling conditions
+in the existing campaign. Track implementation in the
+[roadmap](../requirements/roadmap.md#rq4a-intervention-design).
 
 ---
 

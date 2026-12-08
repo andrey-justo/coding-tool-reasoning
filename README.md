@@ -205,8 +205,10 @@ Production rule mappings still need pre-registration; test fixtures are syntheti
 
 [The campaign manifest](experiments/campaign.yaml) defines effectiveness and
 legacy-effectiveness studies. Robustness is not configured in this campaign.
-Strictness is deferred for [roadmap review](docs/requirements/roadmap.md#strictness-research-review-deferred),
-not part of the active research.
+RQ4a remains in the research; its supervisory intervention requires
+[design and implementation](docs/requirements/roadmap.md#rq4a-intervention-design)
+before it is enabled in this campaign. No additional configuration layer
+is introduced.
 [The existing execution CSV](data/subjects/experiment_runs.csv) now has an
 `experiment_config` column: both baseline/supervised rows for an issue reference
 the same YAML in [experiments/configured](experiments/configured). These 20 task

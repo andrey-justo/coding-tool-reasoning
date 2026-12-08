@@ -29,8 +29,13 @@ The existing baseline/supervised proposal CSV is not replaced or repurposed.
 
 The supplied configuration expands to 120 executions and 60 comparison records:
 60/30 for effectiveness and 60/30 for legacy effectiveness.
-Strictness is not an active research factor; it is deferred for
-[roadmap review](../requirements/roadmap.md#strictness-research-review-deferred).
+RQ4a remains a research question, but its supervisory intervention is not
+yet operationalized or enabled in this campaign. It will reuse existing
+conditions and runtime settings, not add a configuration layer. The
+intervention is limited to issue-description clarification/enrichment,
+grounded clues and halt/continue guidance, not direct patch rewriting.
+See the [design](experiment-design.md#rq4a---supervisory-configuration-sensitivity)
+and [implementation roadmap](../requirements/roadmap.md#rq4a-intervention-design).
 Robustness is not configured in this
 campaign; non-original prompt variants remain unsupported and blocked rather
 than silently repeating the original prompt. Multiple issues
