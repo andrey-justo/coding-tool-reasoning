@@ -208,7 +208,12 @@ Production rule mappings still need pre-registration; test fixtures are syntheti
 
 ### Configured study campaigns
 
-[The campaign manifest](experiments/campaign.yaml) defines all four studies.
+[The campaign manifest](experiments/campaign.yaml) defines effectiveness and
+legacy-effectiveness studies. Robustness is not configured in this campaign.
+RQ4a remains in the research; its supervisory intervention requires
+[design and implementation](docs/requirements/roadmap.md#rq4a-intervention-design)
+before it is enabled in this campaign. No additional configuration layer
+is introduced.
 [The existing execution CSV](data/subjects/experiment_runs.csv) now has an
 `experiment_config` column: both baseline/supervised rows for an issue reference
 the same YAML in [experiments/configured](experiments/configured). These 20 task
@@ -217,48 +222,22 @@ qualification; shared models, budgets and comparisons stay in the campaign.
 References resolve relative to the manifest's `config_root` (the repository root
 in the supplied configuration), not the shell's working directory.
 
-The [strictness execution folder](experiments/strictness) contains **90 generated
-execution YAMLs**: one low, medium and high configuration for each of the 30 task
-slots. Its [90-row CSV index](experiments/strictness/executions.csv) points to a
-different YAML in every `experiment_config` row. Unlike the shared task YAMLs,
-these select a specific study, block, condition and strictness, and record the
-effective runtime hash and current blockers. Campaign/task references in these
-execution YAMLs are relative to the YAML file; CSV references are relative to
-that CSV. References accept Windows or POSIX separators and are normalized to
-forward slashes when loaded or generated, so existing definitions remain portable
-without changing execution identity. The original 40-row baseline/supervised
-proposal CSV remains unchanged.
-
-Names are task-first and readable, for example
-`set01-task01-S001-issue131001-low.yaml` and
-`set03-task01-unassigned-low.yaml`. A task's three conditions sort together.
-Repetition/wording suffixes appear only when that study needs them; stable job
-IDs inside the YAML, not filenames, define execution identity.
-
-Regenerate these execution files after qualifying shared inputs; do not edit
-generated condition values or blocker snapshots independently:
-
-```powershell
-python -m src.main study materialize --config experiments\campaign.yaml --study strictness --output experiments\strictness
-```
-
-This only writes configurations and their index; it does not initialize a ledger
-or execute experiments. Unassigned slots have null subject/task references and
-remain blocked rather than inventing ten more subjects. After initializing a
-new frozen ledger, `study run` also accepts `--execution-config` to select exactly
-one of these YAMLs; stale/mismatching and blocked configurations are rejected.
+Planning combines the campaign conditions with the 30 task slots per cohort
+directly in the SQLite ledger; there are no generated per-execution YAMLs or
+checked-in execution indexes. Unassigned slots remain blocked rather than
+inventing additional subjects. The ledger freezes resolved job identities,
+runtime settings, input hashes and blockers, then records attempts and outcomes.
+`study run` schedules eligible jobs from that ledger and preserves resume
+semantics. `study export` can produce read-only reports, including an
+`executions.csv` derived from the ledger; these are outputs, not configuration.
 
 | Study | Task blocks | Executions | Pair records |
 |---|---:|---:|---:|
 | Effectiveness | 30 | 60 | 30 |
-| Strictness: low/medium/high | 30 | 90 | 60 |
-| Robustness: 10 wording variants | 30 | 600 | 300 |
 | Legacy effectiveness | 30 | 60 | 30 |
-| Total | | **810** | **420** |
+| Total | | **120** | **60** |
 
-Strictness reuses each medium execution for both comparisons: 30 pairs per
-comparison, not 60 independent tasks. Robustness variants and repeated issues
-from the same repository are not independent subjects.
+Repeated issues from the same repository are not independent subjects.
 
 Prepare and inspect a frozen ledger **without executing experiments**:
 
@@ -269,8 +248,8 @@ python -m src.main study status --ledger out\studies\exploratory-v1\ledger.sqlit
 
 The supplied campaign is **exploratory and entirely blocked**, not ready to run.
 It imports 20 proposed main tasks and six legacy tasks; the remaining slots are
-unassigned. Local repositories, pinned commits, approved AI use, pre-registered
-M-1 configurations and robustness wording still need qualification. The subject
+unassigned. Local repositories, pinned commits and pre-registered
+M-1 configurations still need qualification. The subject
 registry also has 53 malformed rows, reported rather than silently repaired.
 The prompt-only baseline worker is not implemented; matched blocks remain
 blocked by default. Copilot seed/temperature controls are explicitly unsupported.
@@ -458,7 +437,7 @@ docker compose -f docker-compose.localai-volume.yml up -d --build
 docker compose -f docker-compose.localai-volume.yml down
 ```
 
-The app container runs `python src/main.py` by default. You can still run the code locally in a virtualenv â€” the docker setup is optional and intended for local integration testing with LocalAI.
+The app container runs `python src/main.py` by default. You can still run the code locally in a virtualenv — the docker setup is optional and intended for local integration testing with LocalAI.
 
 If you prefer to run LocalAI manually (no docker-compose), you can still follow the previous LocalAI `docker run` example above and point the app to the endpoint using `LOCALAI_ENDPOINT=http://localhost:8080` or by updating `available_models.yaml`.
 
@@ -484,17 +463,17 @@ From the project root, after installing dependencies via the setup script or Poe
 python -m src.main mcp-server
 ```
 
-This starts a FastMCP server on stdio that can be registered with any MCPâ€‘aware
+This starts a FastMCP server on stdio that can be registered with any MCP‑aware
 client (e.g., via `mcp dev` / `mcp install`).
 
 ### Available tools
 
 - `plan_swe_code_change(problem_description, target_language=None, nfr_focus=None)`
-	- Stage 1 â€“ planning. Returns a structured `CodeGenPlan` and **must be
-		called first** to create a highâ€‘level plan for the code change, guided
+	- Stage 1 – planning. Returns a structured `CodeGenPlan` and **must be
+		called first** to create a high‑level plan for the code change, guided
 		by the SWE knowledge base.
 - `build_swe_code_context(plan, include_templates=True, security_extra_context=None, prompt_output_folder=None, write_executed_prompts=False)`
-	- Stage 2a â€“ context building. Takes a `CodeGenPlan` and returns a
+	- Stage 2a – context building. Takes a `CodeGenPlan` and returns a
 		`SweContext` containing:
 		- A text summary (`swe_summary`) built from the SWE knowledge bases
 		- Optional concern assets loaded from:
@@ -504,9 +483,9 @@ client (e.g., via `mcp dev` / `mcp install`).
 		- Optional `executed_prompts.md` with timestamp-ordered rendered prompts when `write_executed_prompts=True`
 			(useful for auditing/debugging generated prompt bundles)
 - `judge_swe_code_change(swe_context, original_code, modified_code)`
-	- Stage 2b â€“ explainable code changes. Uses the SWE knowledge base plus the
+	- Stage 2b – explainable code changes. Uses the SWE knowledge base plus the
 		Stage 1 plan/context to return a structured `SweCodeChangeExplanation`
-		(overall verdict, rationale, perâ€‘NFR impacts, risks, and recommended
+		(overall verdict, rationale, per‑NFR impacts, risks, and recommended
 		tests) comparing original vs. modified code.
 
 The intended agentic flow is:
@@ -527,12 +506,12 @@ and sequence view) are documented in:
 The project uses [ruff](https://docs.astral.sh/ruff/) (replaces `flake8` + `black`) and a custom import consistency script.
 Run from the repo root after activating your virtual environment.
 
-**ruff** â€“ lint (style, errors, import order):
+**ruff** – lint (style, errors, import order):
 ```shell
 ruff check src tests
 ```
 
-**ruff** â€“ format check (equivalent to `black --check`):
+**ruff** – format check (equivalent to `black --check`):
 ```shell
 ruff format --check src tests
 ```
