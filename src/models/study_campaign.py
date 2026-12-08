@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.models.swe_config import ToolExecutionConfig, VerificationConfig
 
@@ -36,35 +36,7 @@ class SubjectBinding(StudyModel):
     base_commit: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{40}$")
     repo_path: str | None = None
     structural_config: str | None = None
-    paraphrases_file: str | None = None
     issue_context_cutoff: str | None = None
-    ai_use_approved: bool = False
-
-
-class StudyExecutionConfig(StudyModel):
-    schema_version: Literal[1] = 1
-    campaign_config: str
-    task_config: str | None
-    job_id: str
-    study: str
-    cohort: str
-    slot: str
-    repetition: int = Field(ge=1)
-    variant: str
-    block_key: str
-    subject_id: str | None
-    issue_url: str | None
-    condition: str
-    worker: Literal["mcp_supervised", "baseline_prompt_only"]
-    strictness: float = Field(ge=0, le=1)
-    runtime_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    status: Literal["planned", "blocked"]
-    blockers: list[str]
-
-    @field_validator("campaign_config", "task_config")
-    @classmethod
-    def portable_reference(cls, value: str | None) -> str | None:
-        return value.replace("\\", "/") if value is not None else None
 
 
 class CohortSpec(StudyModel):
