@@ -53,6 +53,11 @@ from src.service.localizer import RepositoryIssueLocalizer
 
 from src.service.source_text import decode_source, write_source
 
+from src.service.localizer.strategies.filename import FilenameMatchingStrategy
+from src.service.localizer.strategies.regex_content import RegexContentMatchingStrategy
+from src.service.localizer.strategies.tfidf_content import TfIdfContentStrategy
+from src.service.localizer.utils import extract_focus_symbols
+
 logger = logging.getLogger(__name__)
 
 
@@ -1360,19 +1365,25 @@ def _localize_at_base_ref(
                 f"({base_ref}); falling back to the working tree: "
                 f"{_tail_text(setup_result.stderr) or _tail_text(setup_result.stdout)}"
             )
-            return localizer.localize(
+            result = localizer.localize(
                 repo_path=repo_path,
                 issue_text=issue_text,
                 candidate_paths=candidate_paths,
             )
+            result.scope_status = "working_tree_fallback"
+            result.scope_base_ref = None
+            return result
 
         try:
             log_lines.append(f"Localizing against base ref {base_ref}.")
-            return localizer.localize(
+            result = localizer.localize(
                 repo_path=worktree_path,
                 issue_text=issue_text,
                 candidate_paths=candidate_paths,
             )
+            result.scope_status = "pinned_base"
+            result.scope_base_ref = base_ref
+            return result
         finally:
             subprocess.run(
                 [
@@ -1448,6 +1459,10 @@ def _evaluate_structural_block(
 
 
 def _run_experiment(args: argparse.Namespace) -> dict[str, Any]:
+    if args.nfr_focus.strip():
+        raise ValueError(
+            "NFR focus must be inferred from request evidence; manual overrides are not supported."
+        )
     log_lines: list[str] = []
     run_started = datetime.now(timezone.utc).isoformat()
 
@@ -2306,3 +2321,80 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def _planning_support_at_base_ref(
+    repo_path: Path,
+    base_ref: str,
+    issue_text: str,
+    primary_files: list[str],
+    log_lines: list[str],
+) -> dict[str, str]:
+    """Retrieve bounded supporting/test sources without consulting later revisions."""
+    query = " ".join(
+        [*(Path(path).stem for path in primary_files), *extract_focus_symbols(issue_text)]
+    )
+    localizer = RepositoryIssueLocalizer(
+        strategies=[
+            FilenameMatchingStrategy(), RegexContentMatchingStrategy(),
+            TfIdfContentStrategy(),
+        ]
+    )
+    with _base_ref_worktree(repo_path, base_ref, log_lines) as snapshot:
+        if snapshot is None:
+            raise ValueError("Planning support requires a materialized pinned baseline.")
+        ranking = localizer.localize(snapshot, query)
+        candidates = [
+            item["path"] for item in ranking.details
+            if item["score"] > 0 and item["path"] not in primary_files
+        ]
+        tests = [
+            path for path in candidates
+            if re.search(r"(^|[/_.-])(tests?|specs?)([/_.-]|$)", path, re.I)
+            or re.search(r"(Tests?|Specs?)$", Path(path).stem)
+        ]
+        supporting = [path for path in candidates if path not in tests]
+        supporting_stems = [Path(path).stem.lower() for path in supporting[:3]]
+        primary_stems = [Path(path).stem for path in primary_files]
+        primary_test_scores = {
+            path: hit.score
+            for path, hit in RegexContentMatchingStrategy().score(
+                snapshot, " ".join(primary_stems), tests
+            ).items()
+        }
+        primary_test_names = {
+            name.lower() for stem in primary_stems
+            for name in (f"{stem}Test", f"{stem}Tests", f"Test{stem}", f"Tests{stem}")
+        }
+        primary_tests = sorted(
+            tests,
+            key=lambda path: (
+                Path(path).stem.lower() not in primary_test_names,
+                -primary_test_scores.get(path, 0),
+            )
+        )
+        related_tests = [
+            path for path in tests
+            if any(stem in Path(path).stem.lower() for stem in supporting_stems)
+        ]
+        related_tests.sort(
+            key=lambda path: -max(
+                len(stem) for stem in supporting_stems if stem in Path(path).stem.lower()
+            )
+        )
+        tests = list(dict.fromkeys([*primary_tests[:1], *related_tests[:1], *tests]))
+        selected = list(dict.fromkeys([*tests[:3], *supporting[:3], *candidates]))[:6]
+        sources = {}
+        for path in selected:
+            source_path = snapshot / path
+            if source_path.is_symlink() or not source_path.resolve().is_relative_to(snapshot.resolve()):
+                raise ValueError(f"Planning support escapes the pinned source tree: {path}")
+            if source_path.stat().st_size > 350_000:
+                log_lines.append(f"Planning support omitted oversized source: {path}")
+                continue
+            sources[path] = _run_git(repo_path, ["show", f"{base_ref}:{path}"])
+        log_lines.append(
+            f"Planning support selected {len(sources)} pinned baseline files "
+            f"(maximum six, up to three reserved for tests): {', '.join(sources)}"
+        )
+        return sources

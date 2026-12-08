@@ -29,6 +29,27 @@ def _build_minimal_kb() -> SweKnowledgeBase:
     return kb
 
 
+def _nfr_discovery_response() -> str:
+    return json.dumps(
+        {
+            "summary": {
+                "observed_behavior": [], "expected_behavior": [],
+                "reproduction_steps": [],
+                "requirements": [{
+                    "requirement_id": "R1", "text": "Improve the requested API.",
+                    "evidence_ids": ["issue"],
+                    "acceptance_check": "Existing API behavior is preserved.",
+                }],
+                "constraints": [], "non_goals": [], "unresolved_questions": [],
+            },
+            "nfr_discovery": [{
+                "nfr_id": "NFR-1", "evidence_ids": ["issue"],
+                "rationale": "The requested API refactoring concerns maintainability.",
+            }],
+        }
+    )
+
+
 @pytest.fixture(params=[IntentPlanner, LegacyIntentPlanner], ids=["canonical", "legacy"])
 def planner_cls(request):
     return request.param
@@ -42,6 +63,8 @@ def test_legacy_intent_planner_is_canonical_class():
 def test_intent_planner_falls_back_to_default_steps_on_invalid_llm_json(planner_cls):
     class FakeLLMClient:
         def chat(self, prompt):
+            if '"nfr_taxonomy"' in prompt:
+                return _nfr_discovery_response()
             return "this is not json"
 
     planner = planner_cls(
@@ -56,6 +79,8 @@ def test_intent_planner_falls_back_to_default_steps_on_invalid_llm_json(planner_
 def test_intent_planner_truncates_llm_steps_to_configured_max_steps(planner_cls):
     class FakeLLMClient:
         def chat(self, prompt):
+            if '"nfr_taxonomy"' in prompt:
+                return _nfr_discovery_response()
             return json.dumps(
                 {
                     "high_level_steps": [
@@ -81,6 +106,8 @@ def test_intent_planner_truncates_llm_steps_to_configured_max_steps(planner_cls)
 def test_intent_planner_can_disable_language_inference(planner_cls):
     class FakeLLMClient:
         def chat(self, prompt):
+            if '"nfr_taxonomy"' in prompt:
+                return _nfr_discovery_response()
             return '{"high_level_steps": ["Do work"]}'
 
     config = SweMcpConfig()

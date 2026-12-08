@@ -6,9 +6,15 @@ from types import SimpleNamespace
 
 import pytest
 from mcp.server.fastmcp import FastMCP
+from pydantic import ValidationError
 
-from src.experiments.issue_mcp_experiment import GitHubIssueClient, _build_parser
+from src.experiments.issue_mcp_experiment import (
+    GitHubIssueClient,
+    _build_parser,
+    _run_experiment,
+)
 from src.mcp.tools.apply_plan_swe_code_change_tool import ApplyPlanSweCodeChangeTool
+from src.mcp.tools.plan_swe_code_change_tool import PlanSweCodeChangeTool
 from src.mcp.tools.swe_mcp_tools import SweMcpToolRegistry
 from src.models.code_gen_plan import CodeGenPlan
 from src.models.issue_planning import GroundedImplementationPlan, IssueUnderstanding
@@ -125,6 +131,22 @@ class _Llm:
         return json.dumps(next(self.responses))
 
 
+def test_fenced_grounded_plan_keeps_grounding_without_spending_a_correction():
+    class FencedLlm(_Llm):
+        def chat(self, prompt):
+            response = super().chat(prompt)
+            return f"```json\n{response}\n```" if len(self.prompts) == 2 else response
+
+    client = FencedLlm([_understanding(), _implementation(), _review()])
+    result = IntentPlanner(_kb(), llm_client=client).plan(
+        "Fix counting.", issue_discussion=_discussion(),
+        baseline_code_by_file={"Counter.cs": SOURCE},
+    )
+    assert result.implementation_plan[0].symbol == "Increment"
+    assert result.llm_raw_response.startswith("```json")
+    assert len(client.prompts) == 3
+
+
 def test_implicit_nfr_discovery_preserves_kb_expansion_and_endorsement():
     client = _Llm([_understanding(), _implementation(), _review()])
     result = IntentPlanner(kb=_kb(), llm_client=client, config=SweMcpConfig()).plan(
@@ -142,6 +164,9 @@ def test_implicit_nfr_discovery_preserves_kb_expansion_and_endorsement():
     assert "Correct operation" in endorsement and "Ease of change" in endorsement
     assert "Reliable code supports safe changes" in endorsement
     assert result.implementation_plan[0].symbol == "Increment"
+    assert "value++; value++;" in result.baseline_context["Counter.cs"]["source_excerpt"]
+    assert "value++; value++;" in client.prompts[1]
+    assert "value++; value++;" in client.prompts[2]
     assert len(client.prompts) == 3
     assert "Review the semantic quality" in client.prompts[2]
     assert "no preset NFR focus" in client.prompts[0]
@@ -152,7 +177,12 @@ async def test_mcp_schema_and_serialization_preserve_grounded_planning():
     class Planner(IntentPlanner):
         def __init__(self, kb, config):
             super().__init__(
-                kb, _Llm([_understanding(), _implementation(), _review()]), config
+                kb,
+                _Llm([
+                    _understanding(), _implementation(), _review("Check the test contract."),
+                    _implementation(), _review("Test contract remains uncertain."),
+                ]),
+                config,
             )
 
     server = FastMCP("grounded-planning-test")
@@ -181,6 +211,13 @@ async def test_mcp_schema_and_serialization_preserve_grounded_planning():
     assert set(plan["related_entities"]) == {"NFR-R", "NFR-M"}
     assert plan["implementation_plan"][0]["symbol"] == "Increment"
     assert plan["issue_summary"]["requirements"][0]["requirement_id"] == "R1"
+    assert plan["semantic_review_policy"] == "advisory"
+    assert [review["approved"] for review in plan["implementation_plan_reviews"]] == [
+        False, False,
+    ]
+    assert plan["implementation_plan_reviews"][-1]["concerns"] == [
+        "Test contract remains uncertain."
+    ]
 
 
 @pytest.mark.parametrize(
@@ -220,21 +257,64 @@ def test_experiment_default_does_not_prescribe_nfr_focus():
     assert args.max_issue_comments == 200
 
 
-def test_manual_nfr_override_is_explicit_and_reported(caplog):
+def test_manual_nfr_override_is_rejected_before_inference():
+    kb = _kb()
+    client = _Llm([])
+    with pytest.raises(ValueError, match="manual overrides are not supported"):
+        IntentPlanner(kb, llm_client=client).plan(
+            "Fix counting.",
+            nfr_focus=["Maintainability"],
+            issue_discussion=_discussion(),
+            baseline_code_by_file={"Counter.cs": SOURCE},
+        )
+    assert client.prompts == []
+
+
+@pytest.mark.parametrize("field", ["preset_nfrs", "nfr_focus"])
+def test_unsupported_planning_settings_are_rejected(field):
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted") as error:
+        SweMcpConfig.model_validate(
+            {"planning": {field: ["Maintainability", "Readability"]}}
+        )
+    assert error.value.errors()[0]["loc"] == ("planning", field)
+
+
+def test_plain_request_discovers_nfrs_without_labels_or_a_baseline():
     kb = _kb()
     kb.edges = []
-    result = IntentPlanner(
-        kb, llm_client=_Llm([_understanding(), _implementation(), _review()])
-    ).plan(
-        "Fix counting.",
-        nfr_focus=["Maintainability"],
-        issue_discussion=_discussion(),
-        baseline_code_by_file={"Counter.cs": SOURCE},
-    )
-    assert result.nfr_discovery_source == "explicit_override"
-    assert result.resolved_nfr_ids == ["NFR-M"]
-    assert result.nfr_discovery[0].nfr_id == "NFR-R"
-    assert "Explicit NFR override" in caplog.text
+    client = _Llm([_understanding(), {"high_level_steps": ["Correct counting."]}])
+    result = IntentPlanner(kb, llm_client=client).plan(_issue()["body"])
+    assert result.nfr_discovery_source == "request_evidence"
+    assert result.nfr_focus == ["Reliability"]
+    assert result.resolved_nfr_ids == ["NFR-R"]
+    assert result.nfr_discovery[0].evidence_ids == ["issue"]
+    assert _issue()["body"] in result.issue_discussion.evidence[0].body
+    assert result.baseline_context == {}
+    assert len(client.prompts) == 2
+    assert "Reliability" not in _issue()["body"]
+
+
+def test_plain_request_blocks_failed_inference_instead_of_using_default_nfrs():
+    invalid = _understanding()
+    invalid["nfr_discovery"] = []
+    with pytest.raises(ValueError):
+        IntentPlanner(_kb(), llm_client=_Llm([invalid, invalid])).plan(
+            "Fix the double increment."
+        )
+
+
+def test_planning_tool_rejects_overrides_before_creating_a_server_context():
+    with pytest.raises(ValueError, match="manual overrides are not supported"):
+        PlanSweCodeChangeTool(None).execute("Fix counting.", nfr_focus=["Reliability"])
+
+
+def test_issue_cli_rejects_overrides_before_network_or_repository_access():
+    args = _build_parser().parse_args([
+        "--issue-url", "https://github.com/example/project/issues/1",
+        "--repo-path", "unused", "--nfr-focus", "Reliability",
+    ])
+    with pytest.raises(ValueError, match="manual overrides are not supported"):
+        _run_experiment(args)
 
 
 def test_grounded_plan_must_cover_every_evidence_backed_requirement():
@@ -326,6 +406,83 @@ def test_repository_context_is_bounded_and_supports_python_declarations():
         IssuePlanningService.repository_context({"counter.py": source}, max_chars=1)
 
 
+@pytest.mark.parametrize(
+    "query", [
+        "GeoRadiusResultArrayProcessor Parse returns the wrong actualResult",
+        "GeoRadiusResult returns the wrong actualResult",
+    ],
+)
+def test_repository_context_prioritizes_late_nested_implementation_within_budget(query):
+    unrelated = "".join(
+        f"    public int Unrelated{index}() {{ return {index}; }}\n"
+        for index in range(250)
+    )
+    source = (
+        "public class Processors\n{\n" + unrelated
+        + "    private class GeoRadiusResultArrayProcessor\n    {\n"
+        + "        public int Parse()\n        {\n"
+        + '            var actualResult = "escaped \\\\ value";\n'
+        + "            return actualResult.Length;\n        }\n    }\n}\n"
+    )
+    context = IssuePlanningService.repository_context(
+        {"Processors.cs": source}, max_chars=2400,
+        query=query,
+    )
+    entry = context["Processors.cs"]
+    assert len(json.dumps(context)) <= 2400
+    assert any(item["name"] == "Parse" for item in entry["declarations"])
+    assert 'var actualResult = "escaped \\\\ value";' in entry["source_excerpt"]
+    assert entry["omitted_declarations"] > 0
+    assert entry["omitted_source_lines"] > 0
+    lines = source.splitlines()
+    included = {
+        number
+        for span in entry["source_ranges"]
+        for number in range(span["start_line"], span["end_line"] + 1)
+    }
+    assert entry["source_excerpt"] == "\n".join(
+        f"L{number}: {lines[number - 1]}" for number in sorted(included)
+    )
+    assert len(lines) - len(included) == entry["omitted_source_lines"]
+
+
+def test_repository_context_retains_escaped_sources_without_an_outline():
+    source = '# repeated escapes: "\\\\雪"\n' * 100
+    context = IssuePlanningService.repository_context(
+        {"unknown.custom": source}, max_chars=1800
+    )
+    entry = context["unknown.custom"]
+    assert len(json.dumps(context)) <= 1800
+    assert entry["source_excerpt"]
+    assert entry["outline_available"] is False
+    assert entry["omitted_source_lines"] > 0
+
+
+def test_repository_context_reserves_primary_budget_and_keeps_complete_bodies():
+    method = (
+        "    public void BuildMetricsMiddlewareChain()\n    {\n"
+        + "".join(f"        ExecuteMetric({number});\n" for number in range(18))
+        + "    }\n"
+    )
+    primary = "public class Pipeline\n{\n" + method + "}\n"
+    files = {
+        **{
+            f"Test{number}.cs": "public class Support { public void Check() { Assert(); } }"
+            for number in range(6)
+        },
+        "Pipeline.cs": primary,
+    }
+    context = IssuePlanningService.repository_context(
+        files, max_chars=9000, query="BuildMetricsMiddlewareChain",
+        priority_files=["Pipeline.cs"],
+    )
+    assert len(json.dumps(context)) <= 9000
+    excerpt = context["Pipeline.cs"]["source_excerpt"]
+    for line in method.splitlines():
+        assert line in excerpt
+    assert all(entry["source_excerpt"] for entry in context.values())
+
+
 def test_semantic_review_can_distinguish_same_named_overloads():
     payload = _implementation()
     payload["implementation_plan"].append(
@@ -356,6 +513,9 @@ def test_grounded_plan_failure_is_not_replaced_by_generic_success_steps():
     with pytest.raises(ValueError, match="existing symbol"):
         IntentPlanner(
             _kb(),
+            config=SweMcpConfig.model_validate(
+                {"planning": {"semantic_review_policy": "strict"}}
+            ),
             llm_client=_Llm(
                 [
                     _understanding(),
@@ -370,6 +530,49 @@ def test_grounded_plan_failure_is_not_replaced_by_generic_success_steps():
             issue_discussion=_discussion(),
             baseline_code_by_file={"Counter.cs": SOURCE},
         )
+
+
+def test_advisory_review_does_not_bypass_invalid_target_guards():
+    invalid = _implementation()
+    invalid["implementation_plan"][0]["target_file"] = "Outside.cs"
+    client = _Llm([_understanding(), invalid, invalid])
+    with pytest.raises(ValueError, match="ungrounded file"):
+        IntentPlanner(_kb(), llm_client=client).plan(
+            "Fix counting.",
+            issue_discussion=_discussion(),
+            baseline_code_by_file={"Counter.cs": SOURCE},
+        )
+    assert len(client.prompts) == 3
+
+
+def test_review_feedback_retrieves_omitted_body_before_one_correction():
+    helper_body = "return new byte[] { 254, 162 };"
+    source = (
+        SOURCE + "public class Reader {\n"
+        + "".join(
+            f"public int Other{index}() {{ return {index}; }} // {'x' * 70}\n"
+            for index in range(500)
+        )
+        + f"public byte[] ReadBinaryPayload() {{ {helper_body} }}\n"
+        + "}\n"
+    )
+    client = _Llm([
+        _understanding(), _implementation(),
+        _review("ReadBinaryPayload body is missing; inspect its byte-preserving return."),
+        _implementation(), _review(),
+    ])
+    result = IntentPlanner(_kb(), llm_client=client).plan(
+        "Fix counting.",
+        issue_discussion=_discussion(),
+        baseline_code_by_file={"Counter.cs": source},
+        target_file_hints=["Counter.cs"],
+    )
+    assert helper_body not in client.prompts[1]
+    assert helper_body in client.prompts[3]
+    assert helper_body in result.baseline_context["Counter.cs"]["source_excerpt"]
+    assert len(json.dumps(result.baseline_context)) <= 24000
+    assert [review.approved for review in result.implementation_plan_reviews] == [False, True]
+    assert len(client.prompts) == 5
 
 
 def test_invalid_ownership_gets_one_correction_without_rediscovering_nfrs():
@@ -510,6 +713,45 @@ def _registry(llm_cls):
         _create_swe_server_context=lambda: SimpleNamespace(config=config),
         _logger=logging.getLogger(__name__),
     )
+
+
+def test_advisory_rejection_reaches_generation_with_recorded_concerns(caplog):
+    client = _Llm([
+        _understanding(), _implementation(), _review("Check counting tests."),
+        _implementation(), _review("Counting test coverage remains uncertain."),
+    ])
+    result = IntentPlanner(_kb(), llm_client=client).plan(
+        "Fix counting.",
+        issue_discussion=_discussion(),
+        baseline_code_by_file={"Counter.cs": SOURCE},
+    )
+    plan = CodeGenPlan(
+        problem_description="Fix counting.",
+        implementation_plan=result.implementation_plan,
+        implementation_plan_reviews=result.implementation_plan_reviews,
+        semantic_review_policy=result.semantic_review_policy,
+        baseline_context=result.baseline_context,
+    )
+
+    class Llm:
+        prompts = []
+
+        def chat(self, prompt, **kwargs):
+            self.prompts.append(prompt)
+            return "```csharp\n" + SOURCE.replace("value++; value++;", "value++;") + "\n```"
+
+    generated = ApplyPlanSweCodeChangeTool(_registry(Llm)).execute(
+        SweContext(plan=plan, swe_summary="Correct counting."),
+        SOURCE,
+        target_file="Counter.cs",
+    )
+    assert len(client.prompts) == 5
+    assert len(Llm.prompts) == 1
+    assert generated["generated_code"] == SOURCE.replace("value++; value++;", "value++;").strip()
+    assert generated["apply_outcome"] == "modified"
+    assert "Counting test coverage remains uncertain." in Llm.prompts[0]
+    assert generated["compact_context"]["implementation_plan_reviews"][-1]["approved"] is False
+    assert "advisory policy continues" in caplog.text
 
 
 def test_generation_requests_only_the_chunk_owning_the_planned_edit():

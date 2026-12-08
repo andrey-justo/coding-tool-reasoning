@@ -145,15 +145,20 @@ the current API response cannot reconstruct its historical contents. Without a
 cutoff, reports explicitly warn that discussion may include post-fix information.
 Reference implementation source/diffs are not supplied to this planner.
 
-Grounded plans reject duplicate symbol owners, existing-symbol creation,
-ungrounded targets, invalid ranges, missing requirements and cyclic dependencies.
+Grounded plans check symbol ownership and existing-symbol creation in semantic
+review. Its concerns are advisory by default. Ungrounded targets, duplicate step
+IDs, invalid ranges, missing requirements and cyclic dependencies are hard errors.
 Source hashes reject stale baseline inputs. Unassigned files are preserved
 without a model request; chunked generation requests only assigned chunks, and
 new declarations have one insertion anchor. Dependencies express shared planning
 contracts and are validated, but generation does not execute or verify each plan
 step separately. JSON and Markdown reports retain the discovery evidence and plan.
-`--nfr-focus` remains an explicit, reported manual override, not an experiment
-default. Legacy non-issue planning callers retain their existing defaults.
+NFR focus is always inferred from request evidence and the existing KB taxonomy,
+including plain-text planning requests without an issue. There is no configured
+or hard-coded default NFR list. Nonempty `--nfr-focus` / MCP `nfr_focus` inputs
+are rejected. The planning YAML section rejects unsupported fields, including
+preset NFR lists. Remove these inputs rather than replacing them with another preset. Failed inference
+blocks planning; it does not silently select Maintainability or Readability.
 
 ### Objective structural effectiveness (M-1)
 

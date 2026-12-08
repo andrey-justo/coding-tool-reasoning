@@ -7,10 +7,6 @@ args:
   repo_path: C:/path/to/local/repo
   auto_detect_pr: true
   max_issue_comments: 20
-  nfr_focus:
-    - Reliability
-    - Maintainability
-    - Security
   localizer_relative_score_threshold: 0.5
   model: localai
   temperature: 0.2

@@ -10,6 +10,7 @@ from typing import Any
 
 from src.llm_client.multi_model_llm_client import MultiModelLLMClient
 from src.models.swe_context import SweContext
+from src.service.source_text import validate_source_text
 from src.service.syntax_validator import SyntaxValidationResult, SyntaxValidator
 from src.service.tool_prompt_template_service import ToolPromptTemplateService
 
@@ -167,6 +168,10 @@ class ApplyPlanSweCodeChangeTool:
                 step.model_dump() for step in plan.implementation_plan
             ],
             "baseline_context": plan.baseline_context,
+            "implementation_plan_reviews": [
+                review.model_dump() for review in plan.implementation_plan_reviews
+            ],
+            "semantic_review_policy": plan.semantic_review_policy,
             "swe_summary": cls._truncate_text(
                 swe_context.swe_summary, max_summary_chars
             ),
@@ -246,6 +251,9 @@ class ApplyPlanSweCodeChangeTool:
             "If a structured implementation_plan is supplied, follow its ownership, "
             "requirements and validation. Reuse existing declarations and preserve "
             "files/symbols not assigned for modification.\n"
+            "The last entry in implementation_plan_reviews is current; earlier reviews are "
+            "history. Advisory concerns are risks to address using the supplied "
+            "source evidence, not a requirement to wait for approval.\n"
             f"Target file: {target_path}\n"
             "=== Compact plan/context ===\n"
             f"{compact_context_json}\n\n"
@@ -275,6 +283,9 @@ class ApplyPlanSweCodeChangeTool:
             "ONLY by the chunk containing its insertion anchor. Never introduce that "
             "declaration in another chunk. Other baseline declarations are read-only "
             "contracts, not code to duplicate. Return unassigned regions unchanged.\n"
+            "The last entry in implementation_plan_reviews is current; earlier reviews are "
+            "history. Address advisory concerns within the assigned edit scope; "
+            "do not wait for approval.\n"
             f"Target file: {target_path}\n"
             f"Chunk: {chunk_index}/{chunk_total} (lines {start_line}-{end_line})\n"
             "=== Compact plan/context ===\n"
@@ -438,6 +449,7 @@ class ApplyPlanSweCodeChangeTool:
 
         target_path = target_file or "target_file"
         target_language = swe_context.plan.target_language
+        validate_source_text(original_code, label=target_path)
         implementation = swe_context.plan.implementation_plan
         assignments = [
             step

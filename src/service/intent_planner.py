@@ -2,6 +2,8 @@ import json
 import logging
 from typing import List, Optional, Tuple
 
+from pydantic import ValidationError
+
 from src.llm_client.multi_model_llm_client import MultiModelLLMClient
 from src.models.intent_planning_result import IntentPlanningResult
 from src.models.issue_planning import (
@@ -11,12 +13,13 @@ from src.models.issue_planning import (
     IssueUnderstanding,
 )
 from src.models.swe_config import SweMcpConfig
+from src.models.utility_decisions import SemanticReview
+from src.service.issue_discussion_service import IssueDiscussionService
+from src.service.issue_planning_service import IssuePlanningService
 from src.service.language_detection import infer_language_from_text
 from src.service.swe_knowledge_base_service import SweKnowledgeBase
-from src.service.issue_planning_service import IssuePlanningService
 from src.service.utility_llm_service import UtilityLlmService
 
-_DEFAULT_NFR_FOCUS = ["Maintainability", "Readability"]
 logger = logging.getLogger(__name__)
 
 
@@ -47,6 +50,7 @@ class IntentPlanner:
         user_prompt_data: Optional[str] = None,
         issue_discussion: Optional[IssueDiscussion] = None,
         baseline_code_by_file: Optional[dict[str, str]] = None,
+        target_file_hints: Optional[List[str]] = None,
     ) -> IntentPlanningResult:
         """Create a knowledge-base-guided high-level plan for a code change.
 
@@ -54,6 +58,10 @@ class IntentPlanner:
         - Then, call the LLM with Chain-of-Thought style instructions and
           a RAG-style summary of the SWE knowledge base (Intent Action)
         """
+        if nfr_focus:
+            raise ValueError(
+                "NFR focus must be inferred from request evidence; manual overrides are not supported."
+            )
 
         effective_target_language = target_language
         if (
@@ -64,31 +72,28 @@ class IntentPlanner:
 
         understanding = None
         baseline_context = {}
-        discovery_source = "legacy"
-        requested_focus = nfr_focus
+        planning_service = IssuePlanningService(self.kb, self.llm_client)
+        evidence = issue_discussion or IssueDiscussionService().build(
+            {"title": "Maintenance request", "body": problem_description}, []
+        )
         if issue_discussion is not None:
-            planning_service = IssuePlanningService(self.kb, self.llm_client)
             baseline_context = planning_service.repository_context(
-                baseline_code_by_file or {}
+                baseline_code_by_file or {},
+                query="\n".join(
+                    [issue_discussion.title, *(item.body for item in issue_discussion.evidence)]
+                ),
+                priority_files=target_file_hints,
             )
-            understanding = planning_service.understand(issue_discussion)
-            requested_focus = [
-                self.kb.nodes[item.nfr_id].name or item.nfr_id
-                for item in understanding.nfr_discovery
-            ]
-            discovery_source = "issue_evidence"
-            if nfr_focus:
-                logger.warning(
-                    "Explicit NFR override replaces issue-discovered focus for this manual request"
-                )
-                requested_focus = nfr_focus
-                discovery_source = "explicit_override"
-        effective_nfr_focus, resolved_ids = self._resolve_nfr_focus(
-            problem_description=problem_description,
-            nfr_focus=requested_focus,
+        discovery = planning_service.understand(evidence)
+        if issue_discussion is not None:
+            understanding = discovery
+        resolved_ids = [item.nfr_id for item in discovery.nfr_discovery]
+        effective_nfr_focus, resolved_ids = self._expand_nfr_candidates_via_knowledge_base(
+            focus=[self.kb.nodes[node_id].name or node_id for node_id in resolved_ids],
+            resolved_ids=resolved_ids,
         )
 
-        steps, llm_prompt, llm_raw_response, implementation_plan = (
+        steps, llm_prompt, llm_raw_response, implementation_plan, reviews = (
             self._generate_steps_with_llm(
                 problem_description=problem_description,
                 target_language=effective_target_language,
@@ -97,6 +102,8 @@ class IntentPlanner:
                 user_prompt_data=user_prompt_data,
                 understanding=understanding,
                 baseline_context=baseline_context,
+                baseline_code_by_file=baseline_code_by_file,
+                target_file_hints=target_file_hints,
             )
         )
 
@@ -107,43 +114,17 @@ class IntentPlanner:
             inferred_target_language=effective_target_language,
             llm_prompt=llm_prompt,
             llm_raw_response=llm_raw_response,
-            issue_summary=understanding.summary if understanding else None,
-            issue_discussion=issue_discussion,
-            nfr_discovery=understanding.nfr_discovery if understanding else [],
-            nfr_discovery_source=discovery_source,
+            issue_summary=discovery.summary,
+            issue_discussion=evidence,
+            nfr_discovery=discovery.nfr_discovery,
+            nfr_discovery_source="issue_evidence" if issue_discussion else "request_evidence",
             implementation_plan=implementation_plan,
             baseline_context=baseline_context,
+            implementation_plan_reviews=reviews,
+            semantic_review_policy=self.config.planning.semantic_review_policy,
         )
 
     # ------------------------- helpers ---------------------------
-    def _resolve_nfr_focus(
-        self,
-        problem_description: str,
-        nfr_focus: Optional[List[str]] = None,
-    ) -> Tuple[List[str], List[str]]:
-        """Infer / normalize the NFR focus and map it to knowledge base IDs.
-
-        - If explicit NFRs are provided, use them.
-        - Otherwise, try to detect NFRs mentioned in the description.
-        - Fallback to a default pair (maintainability + readability).
-        """
-
-        if nfr_focus:
-            focus = list(nfr_focus)
-        else:
-            focus = self._infer_nfrs_from_text(problem_description)
-            if not focus:
-                focus = list(
-                    self.config.planning.default_nfr_focus or _DEFAULT_NFR_FOCUS
-                )
-
-        resolved_ids = self.kb.find_nfr_ids(focus)
-        focus, resolved_ids = self._expand_nfr_candidates_via_knowledge_base(
-            focus=focus,
-            resolved_ids=resolved_ids,
-        )
-        return focus, resolved_ids
-
     def _expand_nfr_candidates_via_knowledge_base(
         self,
         focus: List[str],
@@ -199,30 +180,6 @@ class IntentPlanner:
 
         return focus, list(nfr_id_seen)
 
-    def _infer_nfrs_from_text(self, text: str) -> List[str]:
-        text_lower = text.lower()
-        candidates: List[str] = []
-
-        # Look for known NFR names/categories mentioned in the request.
-        for node in self.kb.get_all_nfrs():
-            name = (node.name or "").lower()
-            category = (node.nfr_category or "").lower()
-            if name and name in text_lower:
-                candidates.append(node.name)
-            elif category and category in text_lower:
-                candidates.append(node.nfr_category)
-
-        # Preserve order but remove duplicates.
-        seen = set()
-        unique: List[str] = []
-        for c in candidates:
-            key = c.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            unique.append(c)
-        return unique
-
     def _infer_target_language(self, text: str) -> Optional[str]:
         """Infer target language from user request text when not explicit."""
         return infer_language_from_text(text)
@@ -236,7 +193,9 @@ class IntentPlanner:
         user_prompt_data: Optional[str],
         understanding: Optional[IssueUnderstanding] = None,
         baseline_context: Optional[dict] = None,
-    ) -> Tuple[List[str], str, Optional[str], List[ImplementationStep]]:
+        baseline_code_by_file: Optional[dict[str, str]] = None,
+        target_file_hints: Optional[List[str]] = None,
+    ) -> Tuple[List[str], str, Optional[str], List[ImplementationStep], List[SemanticReview]]:
         """Use the LLM with knowledge base RAG to propose high-level steps.
 
         If the LLM output cannot be parsed as JSON, we fall back to a
@@ -248,7 +207,9 @@ class IntentPlanner:
             depth=self.config.knowledge_base.relationship_depth,
         )
         max_steps = self.config.planning.max_steps
-        utility = UtilityLlmService(self.llm_client)
+        utility = UtilityLlmService(
+            self.llm_client, response_config=self.config.structured_responses
+        )
         prompt_data = {
             "request": problem_description,
             "language": target_language or "the project",
@@ -271,51 +232,106 @@ class IntentPlanner:
             )
 
         raw: Optional[str] = None
+        reviews: List[SemanticReview] = []
         try:
             raw = self.llm_client.chat(prompt)
             if understanding is not None:
 
-                def validate_response(response: str) -> GroundedImplementationPlan:
-                    structured = GroundedImplementationPlan.model_validate_json(
-                        response
-                    )
-                    IssuePlanningService.validate_implementation(
+                def validate_response(
+                    response: str,
+                ) -> tuple[GroundedImplementationPlan, SemanticReview]:
+                    structured = utility.parse_response(response, GroundedImplementationPlan)
+                    review = IssuePlanningService.validate_implementation(
                         structured,
                         understanding,
                         baseline_context or {},
                         llm_client=self.llm_client,
+                        semantic_review_policy="advisory",
                     )
-                    return structured
+                    reviews.append(review)
+                    return structured, review
 
-                try:
-                    structured = validate_response(raw)
-                except ValueError as error:
+                transport_corrections = 0
+                semantic_corrections = 0
+                while True:
+                    transport_failure = False
+                    try:
+                        structured, review = validate_response(raw)
+                    except ValidationError as error:
+                        if transport_corrections >= self.config.structured_responses.max_corrections:
+                            raise
+                        transport_corrections += 1
+                        transport_failure = True
+                        validation_error = str(error)
+                    except ValueError as error:
+                        if semantic_corrections >= 1:
+                            raise
+                        semantic_corrections += 1
+                        validation_error = str(error)
+                    else:
+                        if review.approved or semantic_corrections >= 1:
+                            break
+                        semantic_corrections += 1
+                        validation_error = "; ".join(review.concerns)
                     logger.warning(
                         "Grounded plan failed validation; requesting one correction: %s",
-                        error,
+                        validation_error,
+                    )
+                    if not transport_failure and baseline_code_by_file and baseline_context is not None:
+                        refreshed = IssuePlanningService.repository_context(
+                            baseline_code_by_file,
+                            query=validation_error,
+                            priority_files=target_file_hints,
+                        )
+                        baseline_context.clear()
+                        baseline_context.update(refreshed)
+                        logger.info(
+                            "Refreshed bounded pinned-source planning evidence from review feedback."
+                        )
+                    prompt = utility.render(
+                        "implementation_plan",
+                        {
+                            **prompt_data,
+                            "issue_understanding": understanding.model_dump(),
+                            "baseline_declarations": baseline_context,
+                        },
+                        GroundedImplementationPlan,
                     )
                     prompt += "\n" + utility.render(
                         "implementation_plan_correction",
                         {
-                            "validation_error": str(error),
+                            "validation_error": validation_error,
                             "previous_invalid_plan": raw[:24000],
                         },
                     )
                     raw = self.llm_client.chat(prompt)
-                    structured = validate_response(raw)
+                if not review.approved:
+                    message = (
+                        "Implementation plan semantic review rejected: "
+                        + "; ".join(review.concerns)
+                    )
+                    if self.config.planning.semantic_review_policy == "strict":
+                        raise ValueError(message)
+                    logger.warning(
+                        "%s; advisory policy continues to generation and verification.",
+                        message,
+                    )
                 return (
                     structured.high_level_steps[:max_steps],
                     prompt,
                     raw,
                     structured.implementation_plan,
+                    reviews,
                 )
             data = json.loads(raw)
             steps = data.get("high_level_steps") or []
             if isinstance(steps, list) and all(isinstance(s, str) for s in steps):
                 # Basic sanity filter to avoid empty or trivial output.
                 cleaned = [s.strip() for s in steps if s and s.strip()]
-                return cleaned[:max_steps], prompt, raw, []
+                return cleaned[:max_steps], prompt, raw, [], reviews
         except Exception:
+            if utility.response_attempts:
+                logger.error("Planning response evidence: %s", json.dumps(utility.response_attempts))
             logger.exception("Implementation planning failed")
             if understanding is not None:
                 raise
@@ -329,4 +345,4 @@ class IntentPlanner:
             "Apply the changes in small commits, verifying behavior after each change.",
             "Update or add tests to cover both the original and new behavior.",
         ]
-        return default_steps, prompt, raw, []
+        return default_steps, prompt, raw, [], reviews

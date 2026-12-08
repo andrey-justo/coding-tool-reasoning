@@ -1,10 +1,23 @@
 from types import SimpleNamespace
 
+import pytest
+
 from src.mcp.swe_mcp_server import SweMcpServerContextProvider
+from src.mcp.tools.plan_swe_code_change_tool import PlanSweCodeChangeTool
 from src.mcp.tools.swe_mcp_tools import SweMcpToolRegistry, SweMcpToolsRegistrar
 from src.models.issue_candidate_ranking import IssueCandidate, PullRequestContext
 from src.models.swe_config import SweMcpConfig
 from src.models.swe_context import SweContext
+
+
+@pytest.mark.parametrize("source", ["\u00ef\u00bb\u00bfclass A {}", "class A {\x00}", "\ud800"])
+def test_planning_rejects_bad_source_before_creating_context(source):
+    def unexpected_context():
+        pytest.fail("Invalid source must not reach context/model initialization.")
+
+    tool = PlanSweCodeChangeTool(SimpleNamespace(_create_swe_server_context=unexpected_context))
+    with pytest.raises(ValueError, match="A.cs"):
+        tool.execute("Repair A", baseline_code_by_file={"A.cs": source})
 
 
 def test_tool_registry_direct_method_usage(tmp_path):
@@ -40,7 +53,6 @@ def test_tool_registry_direct_method_usage(tmp_path):
     registry = SweMcpToolRegistry(lambda: fake_ctx, planner_cls=FakePlanner)
     plan = registry.plan_swe_code_change(
         problem_description="Refactor auth service",
-        nfr_focus=["Reliability"],
         user_prompt_data="focus on backward compatibility",
     )
 

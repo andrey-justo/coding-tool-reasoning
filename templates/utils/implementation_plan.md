@@ -6,6 +6,10 @@ Reuse or modify existing behavior rather than duplicating it. Create actions req
 a single insertion anchor (start_line=end_line); modify/reuse ranges must cover the
 intended declaration. Cover every requirement, supply meaningful validation, and
 use acyclic dependencies. Only target supplied baseline files.
+The baseline includes bounded, line-numbered implementation excerpts and may
+include supporting and test files beyond the initial localization hints. Treat
+omitted lines/declarations as unknown, not absent. Use the supplied bodies to
+specify concrete edits and own necessary test changes as actual plan steps.
 
 Return JSON only matching this schema:
 {{ SCHEMA }}
