@@ -6,9 +6,9 @@
 
 | RQ | Method | Baseline | Primary Metric | Statistical Test | Min N | Pass Criterion |
 |---|---|---|---|---|---|---|
-| RQ2 | Within-subjects (paired supervised vs. prompt-only per issue) | Zero-shot, same LLM and run protocol | Structural improvement delta | Wilcoxon signed-rank (paired) | 3-5 sets Ã— 10 issues (paired supervised vs. baseline) = 30-50 pairs | median improvement â‰¥ 10 pp; target p < 0.05 |
-| RQ3 | Within-subjects (10 paraphrases per task set) | Zero-shot, same 10 paraphrases over the same repository/issue-anchored task | Verdict consistency ratio | McNemar (paraphrase-level) + descriptive consistency gap | 3-5 sets Ã— 10 anchored tasks = 30-50 observations | Consistency â‰¥ 0.80 and supervised > baseline |
-| RQ4 | Within-subjects (paired supervised vs. prompt-only) on legacy corpus | Prompt-only on same legacy hotspot issues | Structural improvement delta on legacy-only subset | Wilcoxon signed-rank (paired) | 3-5 legacy sets Ã— 10 issues (paired supervised vs. baseline) = 30-50 pairs | median improvement > 0 on legacy corpus; target p < 0.05 |
+| RQ2 | Within-subjects (paired supervised vs. prompt-only per issue) | Zero-shot, same LLM and run protocol | Structural improvement delta | Wilcoxon signed-rank (paired) | 3-5 sets × 10 issues (paired supervised vs. baseline) = 30-50 pairs | median improvement ≥ 10 pp; target p < 0.05 |
+| RQ3 | Within-subjects (10 paraphrases per task set) | Zero-shot, same 10 paraphrases over the same repository/issue-anchored task | Verdict consistency ratio | McNemar (paraphrase-level) + descriptive consistency gap | 3-5 sets × 10 anchored tasks = 30-50 observations | Consistency ≥ 0.80 and supervised > baseline |
+| RQ4 | Within-subjects (paired supervised vs. prompt-only) on legacy corpus | Prompt-only on same legacy hotspot issues | Structural improvement delta on legacy-only subset | Wilcoxon signed-rank (paired) | 3-5 legacy sets × 10 issues (paired supervised vs. baseline) = 30-50 pairs | median improvement > 0 on legacy corpus; target p < 0.05 |
 
 RQ1 remains in the project as an artifact qualification question (knowledge base design and traceability), but it is not part of the controlled experiment matrix.
 
@@ -46,9 +46,9 @@ Additional metrics for future implementation are tracked separately in `docs/req
 
 ---
 
-## RQ2 â€” Structural Improvement Effectiveness
+## RQ2 — Structural Improvement Effectiveness
 
-**Null hypothesis Hâ‚€Â²**: structural improvement under supervised generation is not greater than under zero-shot generation.
+**Null hypothesis H₀²**: structural improvement under supervised generation is not greater than under zero-shot generation.
 
 **Procedure**:
 1. Select 3-5 sets x 10 issues with fixed repository/issue anchoring.
@@ -62,17 +62,17 @@ Additional metrics for future implementation are tracked separately in `docs/req
 
 ---
 
-## RQ3 â€” Verdict Robustness Across Prompt Variations
+## RQ3 — Verdict Robustness Across Prompt Variations
 
-**Null hypothesis Hâ‚€Â³**: Verdict consistency ratio under supervised generation â‰¤ verdict consistency ratio under zero-shot generation.
+**Null hypothesis H₀³**: Verdict consistency ratio under supervised generation ≤ verdict consistency ratio under zero-shot generation.
 
 **Procedure**:
 1. Select **3-5 task sets**, each composed of 10 software engineering tasks anchored to a specific repository/issue pair.
 2. For each anchored task, produce **10 human-authored paraphrases** that preserve the same repository/issue context and requested change:
-   - Formal specification style ("The system shallâ€¦")
-   - Casual bug report ("This thing breaks whenâ€¦")
+   - Formal specification style ("The system shall…")
+   - Casual bug report ("This thing breaks when…")
    - Imperative command ("Refactor X to do Y")
-   - Passive description ("X is not working becauseâ€¦")
+   - Passive description ("X is not working because…")
    - Non-native speaker phrasing (simplified vocabulary, direct translation patterns)
 3. Run each paraphrase through the supervised agent and the zero-shot baseline while keeping repository, issue, code revision, and evaluation pipeline fixed.
 4. Compute verdict consistency ratio = (trials agreeing with majority verdict) / 10 per anchored task.
@@ -82,42 +82,55 @@ Additional metrics for future implementation are tracked separately in `docs/req
 
 ---
 
-## RQ4a â€” Configuration Effectiveness
+## RQ4a - Supervisory Configuration Sensitivity
 
-**Null hypothesis Hâ‚€â´áµƒ**: Verdict distribution and structural-improvement delta are independent of the `strictness` configuration value.
+RQ4a remains part of the research. The qualification document
+(*Quali_Doutorado_Andrey*, section 4.5.10, printed p. 134, Table 17; printed
+p. 138, Table 21) compares supervisory strictness levels using verdict and
+structural delta. Removing the current campaign conditions does not withdraw
+that question.
 
-**Conditions / levels**:
-- `strictness=low`: permissive supervisor; emits guidance with minimal rejection/escalation.
-- `strictness=medium`: default supervisor setting and **reference baseline** for the configuration study.
-- `strictness=high`: conservative supervisor; applies the strongest rejection/escalation thresholds before allowing a generation to proceed.
+**Effectiveness concerns generated code changes, not the judge's approval rate.**
+A final judging-prompt setting can change a verdict, but cannot causally improve
+the patch already generated. Rejudging a frozen patch is a judge-sensitivity
+measurement, not evidence that supervision improves code.
 
-**Outcome measures**:
-1. **Primary**: verdict distribution across `{accept, revise, reject}` per run.
-2. **Secondary**: structural-improvement delta relative to the issue's pre-change baseline, using the same strategy bundle and the pre-registered M-1 delta definition.
-3. **Secondary**: acceptance rate (`accept` / total runs) and escalation rate (`reject` / total runs).
-4. **Secondary**: cognitive complexity, requirements coverage, readability, duplication, and smell deltas.
+**Intervention boundary (design, not implemented here):** the supervisor may
+clarify or enrich the issue description supplied to the coding agent, provide
+additional grounded clues, or halt/continue the supervised attempt. It must not
+rewrite the generated patch itself or change the requested task. The coding
+agent remains responsible for producing and revising code. Supplemental clues
+must respect the same historical evidence cutoff and must not expose held-out
+solutions or evaluation answers.
 
-**Procedure**:
-1. Select **3-5 issue sets**, one intent per set, using the same issue-selection criteria declared for the main supervised study.
-2. For each set, execute the supervised pipeline under all three `strictness` levels: `low`, `medium`, and `high`.
-3. Run **10 repeated trials per set per level** using the same seed schedule and LLM configuration, varying only `strictness`.
-4. Record the final supervisor verdict (`accept`, `revise`, `reject`) and the resulting structural-improvement delta for each run.
-5. Treat `strictness=medium` as the pre-declared baseline for pairwise follow-up comparisons (`low` vs `medium`, `high` vs `medium`).
+Define how low/medium/high differ in these permitted actions before enabling
+the comparison. Do not equate the existing 0.2/0.5/0.8 prompt values with a
+qualified intervention. Keep task/revision, model, verification requirements,
+analyzer rules and resource budgets matched across conditions; differences in
+actual resource use and halting are recorded outcomes.
 
-**Sample size**: **3-5 sets Ã— 10 repeated runs Ã— 3 levels = 90-150 total runs**; for pairwise repeated-measures comparisons against the `medium` baseline, this yields **30-50 paired observations** per comparison.
+Measure structural delta independently of the supervisor's verdict, alongside
+verification outcomes, completion and halt reasons. Retain all assigned
+attempts in accounting; do not silently drop halted attempts, assign missing
+measurements a zero delta, or claim improvement from selected accepted patches.
+The treatment of halted and unmeasurable attempts must be specified before
+execution.
 
-**Planned statistical tests**:
-- For the 3-level verdict distribution: **chi-square test of independence** on the aggregated contingency table of verdict Ã— `strictness`; if any expected cell count is < 5, use **Fisher's exact test** instead.
-- For repeated-measures comparison of structural-improvement delta across the three levels: **Friedman test** by set/run block.
-- If the Friedman test is significant, run post-hoc **Wilcoxon signed-rank** tests for `low` vs `medium` and `high` vs `medium`, with Holm correction.
+**Configuration:** retain the existing shared task YAMLs, campaign conditions,
+runtime settings and frozen ledger. No separate strictness/policy file layer,
+new study hierarchy or generated per-execution YAMLs is needed.
 
-**Pass criterion**: reject Hâ‚€â´áµƒ only if verdict distribution differs significantly by `strictness` and at least one non-default level shows a practically meaningful change versus `medium` (â‰¥ 10 percentage-point change in acceptance rate or a positive median structural-improvement delta).
+**Readiness:** RQ4a is retained, but its intervention is not operationalized.
+The supplied campaign does not schedule it yet. Define the action criteria,
+evidence provenance, outcome handling and analysis before enabling conditions
+in the existing campaign. Track implementation in the
+[roadmap](../requirements/roadmap.md#rq4a-intervention-design).
 
 ---
 
-## RQ4 â€” Legacy-Corpus Effectiveness
+## RQ4 — Legacy-Corpus Effectiveness
 
-**Null hypothesis Hâ‚€â´**: On the legacy-only corpus, structural improvement under supervised generation is not greater than under prompt-only generation.
+**Null hypothesis H₀⁴**: On the legacy-only corpus, structural improvement under supervised generation is not greater than under prompt-only generation.
 
 **Procedure**:
 1. Curate **3-5 legacy sets**, each with 10 issues from repositories with structural debt indicators (age, low test coverage, and elevated code-smell/complexity burden).
