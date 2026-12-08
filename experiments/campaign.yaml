@@ -46,25 +46,6 @@ studies:
       - {id: supervised, worker: mcp_supervised}
     comparisons:
       - {id: supervised-vs-baseline, control: baseline, treatment: supervised}
-  - id: strictness
-    rq: RQ4a
-    cohort: main
-    conditions:
-      - {id: low, worker: mcp_supervised, strictness: 0.2}
-      - {id: medium, worker: mcp_supervised, strictness: 0.5}
-      - {id: high, worker: mcp_supervised, strictness: 0.8}
-    comparisons:
-      - {id: low-vs-medium, control: medium, treatment: low}
-      - {id: high-vs-medium, control: medium, treatment: high}
-  - id: robustness
-    rq: RQ3
-    cohort: main
-    variants: [p01, p02, p03, p04, p05, p06, p07, p08, p09, p10]
-    conditions:
-      - {id: baseline, worker: baseline_prompt_only}
-      - {id: supervised, worker: mcp_supervised}
-    comparisons:
-      - {id: supervised-vs-baseline, control: baseline, treatment: supervised}
   - id: legacy-effectiveness
     rq: RQ4
     cohort: legacy
